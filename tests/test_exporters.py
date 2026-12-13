@@ -3,11 +3,13 @@ from unittest.mock import Mock
 import yaml
 
 from paper_worker.config import ZoteroConfig
-from paper_worker.exporters import export_obsidian, export_zotero
+from paper_worker.exporters import export_zotero
+from paper_worker.obsidian import export_note
+from paper_worker.vault import Vault
 
 
-def test_note(athena_vault, paper, analysis):
-    path = export_obsidian(paper, analysis, athena_vault)
+def test_note(athena_vault, paper, analysis, markdown):
+    path = export_note(paper, analysis, Vault(athena_vault), markdown, markdown.parent)
     text = path.read_text(encoding="utf-8")
     metadata = yaml.safe_load(text.split("---", 2)[1])
     assert metadata["arxiv_id"] == "1706.03762"
@@ -16,9 +18,10 @@ def test_note(athena_vault, paper, analysis):
     assert "tags" not in metadata
     assert metadata["analysis_version"] == "v1"
     assert path.parent == athena_vault / "notes-literature/papers"
-    assert analysis.tldr in text
+    assert r"\mathcal" in text
     paper.arxiv_id = "1706.03762v2"
-    assert export_obsidian(paper, analysis, athena_vault) == path
+    paper.pdf_url = paper.pdf_url.replace("v1", "v2")
+    assert export_note(paper, analysis, Vault(athena_vault), markdown, markdown.parent) == path
     assert len(list(path.parent.glob("*.md"))) == 1
 
 

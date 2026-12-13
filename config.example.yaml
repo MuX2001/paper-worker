@@ -1,6 +1,6 @@
 obsidian_vault_dir: ./output
-cache_dir: ~/.cache/paper-worker
-codex_command: codex exec --full-auto
+cache_dir: ./.cache
+codex_command: codex exec
 codex_timeout: 900
 github_token: ''
 zotero:

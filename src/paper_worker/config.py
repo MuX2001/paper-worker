@@ -6,6 +6,21 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from .vault import MANIFEST, outside_vault, vault_root
+
+_PROJECT = Path(__file__).resolve().parents[2]
+LOCAL_DIR = _PROJECT if (_PROJECT / "pyproject.toml").is_file() else Path.home() / ".paper-worker"
+DEFAULT_CONFIG = LOCAL_DIR / "config.yaml"
+
+
+def check_local_path(path: Path, root: Path) -> None:
+    outside_vault(path, root)
+    if any(
+        (p / MANIFEST).is_file() or (p / ".obsidian").is_dir()
+        for p in (path.resolve(), *path.resolve().parents)
+    ):
+        raise ValueError(f"Worker runtime path is inside an Obsidian vault: {path}")
+
 
 class ZoteroConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
@@ -33,8 +48,8 @@ class SupabaseConfig(BaseModel):
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     obsidian_vault_dir: Path = Path("output")
-    cache_dir: Path = Path.home() / ".cache" / "paper-worker"
-    codex_command: str = "codex exec --full-auto"
+    cache_dir: Path = LOCAL_DIR / ".cache"
+    codex_command: str = "codex exec"
     codex_timeout: int = Field(default=900, ge=10)
     github_token: SecretStr = SecretStr("")
     zotero: ZoteroConfig = Field(default_factory=ZoteroConfig)
@@ -61,18 +76,25 @@ class Config(BaseModel):
         return self
 
 
-def load_config(path: Path = Path("config.yaml")) -> Config:
-    if not path.exists():
-        return Config()
-    data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+def load_config(path: Path = DEFAULT_CONFIG) -> Config:
+    path = path.expanduser().resolve()
+    data = (yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}) if path.is_file() else {}
+    if "cache_dir" not in data:
+        data["cache_dir"] = ".cache"
     config = Config.model_validate(data)
     for field in ("obsidian_vault_dir", "cache_dir"):
         value = getattr(config, field).expanduser()
         setattr(config, field, value if value.is_absolute() else (path.resolve().parent / value))
+    root = vault_root(config.obsidian_vault_dir)
+    check_local_path(config.cache_dir, root)
+    check_local_path(path, root)
     return config
 
 
 def save_config(config: Config, path: Path) -> None:
+    root = vault_root(path.resolve().parent / config.obsidian_vault_dir.expanduser())
+    check_local_path(path, root)
+    check_local_path(path.resolve().parent / config.cache_dir.expanduser(), root)
     data = config.model_dump(mode="json")
     data["github_token"] = config.github_token.get_secret_value()
     data["zotero"]["api_key"] = config.zotero.api_key.get_secret_value()

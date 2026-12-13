@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -8,23 +9,11 @@ from importlib.resources import files
 from pathlib import Path
 
 from .config import Config
+from .markdown import DraftError, check_body
 from .schemas import PaperAnalysis
-
-
-def extract_analysis(text: str) -> PaperAnalysis:
-    decoder = json.JSONDecoder()
-    errors = []
-    for index, char in enumerate(text):
-        if char != "{":
-            continue
-        try:
-            obj, _ = decoder.raw_decode(text[index:])
-            return PaperAnalysis.model_validate_json(json.dumps(obj))
-        except (ValueError, TypeError) as exc:
-            errors.append(str(exc))
-    raise ValueError(
-        "No valid PaperAnalysis JSON found: " + (errors[0][:3000] if errors else "no JSON object")
-    )
+from .vault import Vault, outside_vault
+from .visual_evidence import render_figures
+from .writing_context import writing_context
 
 
 def command_args(command: str) -> list[str]:
@@ -46,71 +35,82 @@ def command_args(command: str) -> list[str]:
     return args
 
 
+def authoring_args(command: str) -> list[str]:
+    args = command_args(command)
+    if args[1:2] != ["exec"]:
+        raise ValueError("codex_command must invoke codex exec")
+    safe = args[:2]
+    options = iter(args[2:])
+    for flag in options:
+        if flag == "--full-auto":
+            continue  # Old default; sandbox policy is set explicitly below.
+        if flag in ("-m", "--model", "--local-provider"):
+            value = next(options, "")
+            if not value or value.startswith("-"):
+                raise ValueError(f"Missing value for {flag}")
+            safe.extend([flag, value])
+        elif flag in ("-c", "--config"):
+            setting = next(options, "")
+            if not re.fullmatch(r"model_reasoning_effort=[\w\"'-]+", setting):
+                raise ValueError("Only model_reasoning_effort can be set via codex_command -c")
+            safe.extend([flag, setting])
+        elif flag == "--oss":
+            safe.append(flag)
+        else:
+            raise ValueError(f"Unsupported authoring option in codex_command: {flag}")
+    return [safe[0], "--ask-for-approval", "never", *safe[1:]] + [
+        "--ephemeral",
+        "--sandbox",
+        "workspace-write",
+        "-c",
+        "sandbox_workspace_write.writable_roots=[]",
+        "-c",
+        "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+        "-c",
+        "sandbox_workspace_write.exclude_slash_tmp=true",
+    ]
+
+
 def run_codex(
-    config: Config, workspace: Path, pdf: Path, repo: Path | None, log=print
+    config: Config,
+    workspace: Path,
+    pdf: Path,
+    repo: Path | None,
+    log=print,
+    *,
+    vault: Vault | None = None,
 ) -> PaperAnalysis:
-    args = command_args(config.codex_command)
-    # Current CLI replaces --full-auto. Preserve compatibility with older installs.
-    if "--full-auto" in args:
-        help_result = subprocess.run(
-            [args[0], "exec", "--help"],
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-        )
-        if help_result.returncode == 0 and "--full-auto" not in help_result.stdout:
-            args.remove("--full-auto")
-            args.extend(["--sandbox", "read-only"])
-    schema_path = workspace / "analysis.schema.json"
+    vault = vault or Vault(config.obsidian_vault_dir)
+    outside_vault(workspace, vault.root)
+    if vault.root.is_relative_to(workspace.resolve()):
+        raise ValueError("Authoring workspace must not contain the vault")
+    args = authoring_args(config.codex_command)
     schema = PaperAnalysis.model_json_schema()
-
-    # Structured output requires all properties required, including optional-null values.
-    def strict_schema(node):
-        if isinstance(node, dict):
-            if node.get("type") == "object":
-                node["required"] = list(node.get("properties", {}))
-            node.pop("default", None)
-            for value in node.values():
-                strict_schema(value)
-        elif isinstance(node, list):
-            for value in node:
-                strict_schema(value)
-
-    strict_schema(schema)
-    schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
-    output = workspace / "codex-result.json"
+    schema_path = workspace / "analysis.schema.json"
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
     prompt = files("paper_worker").joinpath("prompts/audit_prompt.txt").read_text(encoding="utf-8")
-    from .writing_context import writing_context
-
-    prompt += "\n" + writing_context(config.obsidian_vault_dir)
+    prompt += "\n" + writing_context(vault)
     images = []
     if pdf.is_file():
-        from .visual_evidence import render_figures
-
         images = render_figures(pdf, (workspace / "paper.txt").read_text(encoding="utf-8"), log)
-    prompt += "\nAttached images in order (physical PDF pages): " + ", ".join(
-        p.stem for p in images
-    )
-    if not images:
-        prompt += "none. Describe any visual coverage limitations."
-    prompt += f"\nPrimary PDF: {pdf}\nExact source metadata: {workspace / 'metadata.json'}\nPage-numbered extracted full text: {workspace / 'paper.txt'}\nRepository context: {repo or 'No repository link found'}\nSchema: {schema_path}\n"
+    prompt += "\nAttached physical PDF pages: " + (", ".join(p.stem for p in images) or "none")
+    prompt += f"\nPrimary PDF: {pdf}\nSource metadata: metadata.json\nFull text: paper.txt\nRepository evidence: {repo or 'none'}\n"
+    body_path = workspace / "analysis.md"
+    index_path = workspace / "analysis.json"
     invocation = (
         args
-        + [arg for path in images for arg in ("--image", str(path))]
+        + [arg for image in images for arg in ("--image", str(image))]
         + [
             "--skip-git-repo-check",
             "--output-schema",
             str(schema_path),
             "--output-last-message",
-            str(output),
+            str(index_path),
             "-",
         ]
     )
     for attempt in range(2):
-        output.unlink(missing_ok=True)
+        index_path.unlink(missing_ok=True)
         log(f"Codex analysis ({attempt + 1}/2)")
         result = subprocess.run(
             invocation,
@@ -122,14 +122,27 @@ def run_codex(
             encoding="utf-8",
             errors="replace",
             timeout=config.codex_timeout,
+            check=False,
         )
         if result.returncode:
             raise RuntimeError(f"Codex exited with {result.returncode}: {result.stderr[-2000:]}")
-        text = output.read_text(encoding="utf-8") if output.exists() else result.stdout
         try:
-            return extract_analysis(text)
+            for path in (body_path, index_path):
+                if (
+                    not path.is_file()
+                    or path.is_symlink()
+                    or path.resolve().parent != workspace.resolve()
+                ):
+                    raise DraftError(f"Missing or invalid output file: {path.name}")
+            index = PaperAnalysis.model_validate_json(index_path.read_bytes())
+            check_body(
+                body_path.read_text(encoding="utf-8-sig"),
+                vault.settings.formatting,
+                index.non_math_reason,
+            )
+            return index
         except ValueError as exc:
             if attempt:
-                raise
-            prompt += f"\nPrevious output failed validation. Correct it: {exc}\n"
+                raise DraftError(f"Repair failed in {workspace}: {exc}") from exc
+            prompt += f"\nRepair the draft and return its short index again. Failed check: {exc}\n"
     raise RuntimeError("Unreachable")

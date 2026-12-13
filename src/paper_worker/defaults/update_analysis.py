@@ -1,15 +1,10 @@
 """Replace a managed analysis with optimistic locking and protected-content validation."""
 
-import argparse
-import hashlib
-import json
-import os
 import re
-import tempfile
-from pathlib import Path
 
 import yaml
-from validate import BEGIN, END, MUTABLE, validate
+
+from .validate import BEGIN, END, MUTABLE, validate
 
 
 def render_update(original, body, fields):
@@ -45,9 +40,8 @@ def render_update(original, body, fields):
         prefix
         + BEGIN
         + nl
-        + body.strip().replace("\r\n", "\n").replace("\n", nl)
-        + nl
-        + nl
+        + body.replace("\r\n", "\n").replace("\n", nl)
+        + ("" if body.endswith("\n") else nl)
         + END
         + suffix
     )
@@ -56,39 +50,3 @@ def render_update(original, body, fields):
         raise ValueError("; ".join(errors))
     bom = b"\xef\xbb\xbf" if original.startswith(b"\xef\xbb\xbf") else b""
     return bom + candidate.encode("utf-8")
-
-
-def update(note, body, fields, expected_sha256):
-    original = note.read_bytes()
-    if hashlib.sha256(original).hexdigest() != expected_sha256:
-        raise ValueError("Note changed after snapshot; re-read before updating")
-    candidate = render_update(original, body, fields)
-    if candidate == original:
-        return False
-    fd, name = tempfile.mkstemp(prefix=".paper-update-", suffix=".tmp", dir=note.parent)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(candidate)
-        if note.read_bytes() != original:
-            raise ValueError("Concurrent edit detected; no overwrite")
-        os.replace(name, note)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
-    return True
-
-
-if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("note", type=Path)
-    p.add_argument("--body", type=Path, required=True)
-    p.add_argument("--metadata", type=Path)
-    p.add_argument("--expected-sha256", required=True)
-    args = p.parse_args()
-    fields = json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata else {}
-    changed = update(args.note, args.body.read_text(encoding="utf-8"), fields, args.expected_sha256)
-    print(
-        json.dumps(
-            {"changed": changed, "sha256": hashlib.sha256(args.note.read_bytes()).hexdigest()}
-        )
-    )

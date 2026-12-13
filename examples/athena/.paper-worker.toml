@@ -1,0 +1,9 @@
+papers = "notes-literature/papers"
+surveys = "notes-literature/surveys"
+template = "_template/_template_paper.md"
+rules = ["AGENTS.md", ".agents/skills/paper-analysis/SKILL.md", ".agents/skills/paper-analysis/references/analysis-spec.md"]
+examples = ["notes-literature/papers/Attention Is All You Need.md"]
+
+[formatting]
+require_math = true
+require_admonition = true

@@ -11,6 +11,10 @@ from .schemas import PaperMetadata
 ID_PATTERN = r"(?:\d{4}\.\d{4,5}|[a-zA-Z][a-zA-Z.\-]+/\d{7})(?:v[1-9]\d*)?"
 
 
+class PaperNotFound(ValueError):
+    pass
+
+
 def normalize_arxiv_id(value: str) -> str:
     value = value.strip()
     if value.startswith(("https://", "http://")):
@@ -35,7 +39,7 @@ def fetch_metadata(arxiv_id: str, client: httpx.Client) -> PaperMetadata:
     ns = {"a": "http://www.w3.org/2005/Atom"}
     entry = ET.fromstring(response.content).find("a:entry", ns)
     if entry is None:
-        raise ValueError(f"arXiv paper not found: {arxiv_id}")
+        raise PaperNotFound(f"arXiv paper not found: {arxiv_id}")
     entry_id = entry.findtext("a:id", "", ns)
     if "/errors" in entry_id:
         raise ValueError("arXiv returned an API error")
@@ -73,9 +77,11 @@ def download_pdf(metadata: PaperMetadata, workspace: Path, client: httpx.Client)
     return pdf_path
 
 
-def extract_text(pdf_path: Path) -> tuple[str, str]:
+def extract_text(pdf_path: Path, *, require_text: bool = False) -> tuple[str, str]:
     reader = PdfReader(pdf_path)
     pages = [page.extract_text() or "" for page in reader.pages]
+    if require_text and not any(page.strip() for page in pages):
+        raise ValueError("The PDF contains no extractable text")
     indices = sorted(
         set(range(min(3, len(pages)))) | set(range(max(0, len(pages) - 2), len(pages)))
     )

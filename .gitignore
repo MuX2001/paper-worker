@@ -13,10 +13,7 @@ config.yaml
 artifacts/
 *.log
 # Local implementation notes may contain machine-specific paths.
-task_plan.md
-findings.md
-progress.md
-# Local implementation notes may contain machine-specific paths.
+/docs/local/
 task_plan.md
 findings.md
 progress.md

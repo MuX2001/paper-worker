@@ -88,35 +88,37 @@ def test_github_http(tmp_path, empty):
     assert repo["tree"] == ([] if empty else ["model.py"])
 
 
-def test_codex_retry(tmp_path, athena_vault, analysis):
-    replies = [
-        SimpleNamespace(returncode=0, stdout="invalid output", stderr=""),
-        SimpleNamespace(returncode=0, stdout=analysis.model_dump_json(), stderr=""),
-    ]
-    with patch("paper_worker.codex_runner.subprocess.run", side_effect=replies) as run:
-        result = run_codex(
-            Config(codex_command="codex exec", obsidian_vault_dir=athena_vault),
-            tmp_path,
-            tmp_path / "paper.pdf",
-            None,
-        )
-    assert result == analysis
-    assert run.call_count == 2
-    assert "Previous output failed validation" in run.call_args.kwargs["input"]
-    assert run.call_args.kwargs.get("shell", False) is False
+@pytest.mark.parametrize("repair_succeeds", [True, False])
+def test_codex_repair_gate(tmp_path, athena_vault, analysis, markdown, repair_succeeds):
+    from paper_worker.markdown import DraftError
 
+    flat = (Path(__file__).parent / "fixtures/flattened.md").read_bytes()
+    workspace = markdown.parent
+    rich = markdown.read_bytes()
+    markdown.unlink()
+    prompts = []
 
-def test_codex_invalid_twice(tmp_path, athena_vault):
-    reply = SimpleNamespace(returncode=0, stdout="{}", stderr="")
-    with patch("paper_worker.codex_runner.subprocess.run", return_value=reply) as run:
-        with pytest.raises(ValueError):
-            run_codex(
-                Config(codex_command="codex exec", obsidian_vault_dir=athena_vault),
-                tmp_path,
-                tmp_path / "paper.pdf",
-                None,
-            )
-    assert run.call_count == 2
+    def write_attempt(args, **kwargs):
+        prompts.append(kwargs["input"])
+        assert args[args.index("--sandbox") + 1] == "workspace-write"
+        assert kwargs["cwd"] == workspace
+        assert kwargs.get("shell", False) is False
+        if len(prompts) == 2:
+            assert "Missing mathematical notation" in prompts[-1]
+            assert "Missing semantic admonition" in prompts[-1]
+        markdown.write_bytes(rich if len(prompts) == 2 and repair_succeeds else flat)
+        (workspace / "analysis.json").write_text(analysis.model_dump_json(), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    config = Config(codex_command="codex exec --full-auto", obsidian_vault_dir=athena_vault)
+    with patch("paper_worker.codex_runner.subprocess.run", side_effect=write_attempt):
+        if repair_succeeds:
+            assert run_codex(config, workspace, workspace / "paper.pdf", None) == analysis
+        else:
+            with pytest.raises(DraftError, match="Repair failed"):
+                run_codex(config, workspace, workspace / "paper.pdf", None)
+    assert len(prompts) == 2
+    assert not list(athena_vault.glob("notes-literature/**/*.md"))
 
 
 def test_config_roundtrip_and_secret_errors(tmp_path):
