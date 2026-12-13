@@ -1,53 +1,22 @@
 import base64
-import io
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
-from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from paper_worker.config import Config
 from paper_worker.pipeline import run_pipeline
 
 
-def paper_pdf():
-    writer = PdfWriter()
-    page = writer.add_blank_page(width=600, height=800)
-    page[NameObject("/Resources")] = DictionaryObject(
-        {
-            NameObject("/Font"): DictionaryObject(
-                {
-                    NameObject("/F1"): DictionaryObject(
-                        {
-                            NameObject("/Type"): NameObject("/Font"),
-                            NameObject("/Subtype"): NameObject("/Type1"),
-                            NameObject("/BaseFont"): NameObject("/Helvetica"),
-                        }
-                    )
-                }
-            )
-        }
-    )
-    content = DecodedStreamObject()
-    content.set_data(b"BT /F1 12 Tf 40 740 Td (Code: https://github.com/example/research) Tj ET")
-    page[NameObject("/Contents")] = content
-    buffer = io.BytesIO()
-    writer.write(buffer)
-    return buffer.getvalue()
-
-
-def test_full_pipeline_passes_repository_evidence_and_exports(tmp_path, athena_vault, analysis):
-    analysis.repo_url = "https://github.com/example/research"
+def test_full_pipeline_passes_repository_evidence_and_exports(
+    tmp_path, athena_vault, analysis, markdown, paper_pdf
+):
     analysis.code_status = "partial"
-    analysis.note_body += "\n\n### Research Assets & Reproducibility\n\nCode status: partial\n\n| Paper module | Path | Status |\n|---|---|---|\n| Attention | model.py | unclear |\n"
-    from paper_worker.schemas import CodeAuditItem
-
-    analysis.code_audit = [
-        CodeAuditItem(paper_module="Attention", file_path="model.py", status="unclear")
-    ]
-    pdf = paper_pdf()
+    body = (
+        markdown.read_text(encoding="utf-8")
+        + "\n### Research Assets\n\nCode status: partial\n\n| Paper module | Path | Status |\n|---|---|---|\n| Attention | model.py | unclear |\n"
+    )
     requests = []
 
     def http_handler(request):
@@ -55,10 +24,10 @@ def test_full_pipeline_passes_repository_evidence_and_exports(tmp_path, athena_v
         if request.url.host == "export.arxiv.org":
             return httpx.Response(
                 200,
-                text="""<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/1706.03762</id><title>Test Paper</title><author><name>Author</name></author><summary>Research</summary><published>2017-06-12</published></entry></feed>""",
+                text="""<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/1706.03762v1</id><title>Test Paper</title><author><name>Author</name></author><summary>Research</summary><published>2017-06-12</published></entry></feed>""",
             )
         if request.url.host == "arxiv.org":
-            return httpx.Response(200, content=pdf)
+            return httpx.Response(200, content=paper_pdf)
         if request.url.path.endswith("/readme"):
             return httpx.Response(
                 200, json={"content": base64.b64encode(b"# Research implementation").decode()}
@@ -79,7 +48,9 @@ def test_full_pipeline_passes_repository_evidence_and_exports(tmp_path, athena_v
         assert "github.com/example/research" in (workspace / "paper.txt").read_text(
             encoding="utf-8"
         )
-        return SimpleNamespace(returncode=0, stdout=analysis.model_dump_json(), stderr="")
+        (workspace / "analysis.md").write_text(body, encoding="utf-8")
+        (workspace / "analysis.json").write_text(analysis.model_dump_json(), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     client = httpx.Client(transport=httpx.MockTransport(http_handler))
     config = Config(
@@ -105,4 +76,12 @@ def test_full_pipeline_passes_repository_evidence_and_exports(tmp_path, athena_v
     assert "| Attention | model.py | unclear |" in note
     assert "Code status: partial" in note
     assert len(requests) == 7
-    assert (result.workspace / "analysis.json").exists()
+    assert json.loads((result.workspace / "analysis.json").read_bytes()) == analysis.model_dump()
+    with patch(
+        "paper_worker.pipeline.fetch_metadata",
+        side_effect=AssertionError("unnecessary metadata request"),
+    ):
+        repeat = run_pipeline("1706.03762v1", config, zotero=False)
+    assert repeat.state == "reused" and repeat.report()["reviewed"] is False
+    assert repeat.workspace is None
+    assert repeat.analysis == analysis

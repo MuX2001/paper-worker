@@ -68,11 +68,14 @@ def poll_queue(
         log(f"Queue task: {task['id']}")
         try:
             result = runner(task["arxiv_input"], config, obsidian=obsidian, zotero=zotero, log=log)
+            if getattr(result, "state", None) == "needs_review":
+                raise ValueError(result.match.detail)
+            index = result.analysis
             update = {
                 "status": "done",
-                "code_status": result.analysis.code_status,
-                "hype_flag": result.analysis.hype_flag,
-                "result_json": result.analysis.model_dump(mode="json"),
+                "code_status": index.code_status if index else None,
+                "hype_flag": index.hype_flag if index else None,
+                "result_json": index.model_dump(mode="json") if index else result.report(),
                 "error_msg": None,
             }
         except Exception as exc:

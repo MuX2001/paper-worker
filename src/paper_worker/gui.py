@@ -8,7 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 from tkinter.scrolledtext import ScrolledText
 
-from .config import Config, load_config, save_config
+from .config import DEFAULT_CONFIG, Config, load_config, save_config
 from .pipeline import run_pipeline
 from .supabase_queue import poll_queue
 from .zotero_sync import sync_zotero
@@ -218,8 +218,12 @@ class PaperWorkerApp:
                         )
                     )
                 else:
-                    run_pipeline(value, config, log=logger, **options)
-                    self.messages.put(("done", "Completed"))
+                    result = run_pipeline(value, config, log=logger, **options)
+                    if getattr(result, "state", None) == "needs_review":
+                        logger(result.match.detail)
+                        self.messages.put(("done", "Needs review"))
+                    else:
+                        self.messages.put(("done", "Completed"))
             except Exception as exc:
                 text = str(exc)
                 for secret in (
@@ -276,10 +280,7 @@ def launch_gui(config_path: Path):
 
 
 def main() -> None:
-    project = Path(__file__).resolve().parents[2]
-    if not (project / "pyproject.toml").is_file():
-        project = Path.home() / ".paper-worker"
-    launch_gui(project / "config.yaml")
+    launch_gui(DEFAULT_CONFIG)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,3 @@
-The Athena files below are read-only reference snapshots used only in tests. Production reads the user's shared template and invokes the existing update/validation helpers in the configured vault. These fixtures are not a second production template or installed workflow.
+The Athena template and historical helper snapshots document the v0.1 workflow inspected on 2026-11-24. Tests copy the template and the example manifest into a temporary vault. The worker uses its packaged protected-update code.
 
-Source: Athena paper-analysis workflow, analysis specification 1.1, inspected 2026-11-24. Original files are never changed by these tests.
+`flattened.md` and `rich.md` are synthetic mathematical passages for the Funnel regression. They exercise the same representation failure without carrying bibliography or personal notes.

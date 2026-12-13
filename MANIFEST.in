@@ -1,5 +1,8 @@
 include config.example.yaml
-include PROJECT_PLAN.md
+include docs/*.md
 recursive-include sql *.sql
 recursive-include src/paper_worker/prompts *.txt
 recursive-include tests/fixtures *.md *.py
+include examples/athena/.paper-worker.toml
+
+include tests/conftest.py

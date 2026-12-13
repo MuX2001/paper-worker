@@ -1,5 +1,21 @@
 ﻿# Verification record
 
+## Standalone arXiv fetch
+
+2026-12-13: A separate process called the installed `paper-worker fetch 1706.03762v1 --json` against live arXiv with an empty temporary configuration directory. The caller parsed stdout, opened all three reported paths, checked the metadata revision and PDF signature, and read 37,158 characters of page-numbered text for *Attention Is All You Need*. Integration with the Literature Review tool itself is pending.
+
+The full Windows test suite passed (62 tests), along with Ruff lint and format checks. Offline fetch cases cover an unversioned URL resolving to a pinned PDF, a version mismatch, missing metadata, a missing revision, a failed PDF download and a blank PDF.
+
+## v0.2 P0
+
+2026-12-11: 54 tests passed on Windows with Python 3.13. Ruff lint and format checks and `pip check` passed. The isolated build produced a 0.2.0 sdist and wheel, including the example vault manifest.
+
+Windows, Python 3.13. The pure-Python suite covers the native Markdown file boundary, UTF-8 and Windows line endings, semantic formatting checks and one repair attempt. It also covers the portable manifest, runtime paths, read-only discovery, pre-download reuse of reviewed and unreviewed notes, concurrent commits, the JSON CLI and existing integrations. The tests use controlled substitutes for service calls and scientific authoring.
+
+A read-only lookup in Athena classified the existing Funnel v3 note as an invalid draft, reporting both missing math and missing admonitions. A lookup for the Attention arXiv revision returned `needs_review` and identified the stored proceedings PDF as a different source version. The installed Codex CLI accepted the generated command options. The checks did not regenerate either paper or visually inspect the Obsidian plugin.
+
+## v0.1 historical record
+
 Windows, Python 3.13, 2026-11-26.
 
 | Component | Evidence |

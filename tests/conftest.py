@@ -1,26 +1,60 @@
+import io
 import shutil
 from pathlib import Path
 
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from paper_worker.schemas import PaperAnalysis, PaperMetadata
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def paper_pdf():
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=600, height=800)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    content = DecodedStreamObject()
+    content.set_data(b"BT /F1 12 Tf 40 740 Td (Code: https://github.com/example/research) Tj ET")
+    page[NameObject("/Contents")] = content
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
 
 
 @pytest.fixture
 def analysis():
     return PaperAnalysis(
-        tldr="Sparse attention reduces compute",
-        problem="Dense attention is expensive",
-        method_details=["Sparse attention"],
-        experiments={"datasets": ["Example"], "key_results": "2x speedup", "red_flags": "None"},
-        tags=["sparse-attention"],
-        repo_url=None,
+        paper_type="empirical",
         code_status="no_repo",
-        code_audit=[],
-        missing_assets=[],
         hype_flag=False,
-        note_body="## Overview\n\n### Key Takeaways\n\nSparse attention reduces compute\n\n## Paper Analysis\n\n### Problem Formulation\n\nDense attention is expensive\n\n### Sources & Coverage\n\nSynthetic test fixture, not a scientific acceptance example.",
+        mathematical_content="mathematical",
+        hype_reason="",
+        non_math_reason="",
     )
+
+
+@pytest.fixture
+def markdown(tmp_path):
+    run = tmp_path / "runtime" / "run"
+    run.mkdir(parents=True)
+    return Path(shutil.copy(FIXTURES / "rich.md", run / "analysis.md"))
 
 
 @pytest.fixture
@@ -40,4 +74,13 @@ def paper():
 def athena_vault(tmp_path):
     vault = tmp_path / "Athena"
     shutil.copytree(Path(__file__).parent / "fixtures/athena", vault)
+    shutil.copy(FIXTURES.parents[1] / "examples/athena/.paper-worker.toml", vault)
+    for name in (
+        "AGENTS.md",
+        ".agents/skills/paper-analysis/SKILL.md",
+        ".agents/skills/paper-analysis/references/analysis-spec.md",
+    ):
+        path = vault / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"Writing instructions from {name}", encoding="utf-8")
     return vault

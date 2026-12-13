@@ -40,10 +40,9 @@ def validate(text, before=None):
             errors.append(f"Missing property: {key}")
     if meta.get("type") != "literature":
         errors.append("type must be literature")
-    if "tags" in meta or re.search(r"^tags?::", text, re.M):
+    if "tags" in meta:
         errors.append("Tags are prohibited")
-    if re.search(r"^# ", text, re.M):
-        errors.append("No H1 in Paper Notes")
+    # Markdown-aware heading and body checks run before protected commit.
     if "## Personal Notes" not in suffix:
         errors.append("Personal Notes must follow managed region")
     if "## Overview" not in region or "## Paper Analysis" not in region:
