@@ -15,4 +15,5 @@ $shortcut = $shell.CreateShortcut((Join-Path $PSScriptRoot 'Paper Worker.lnk'))
 $shortcut.TargetPath = $pythonw
 $shortcut.Arguments = '-m paper_worker.gui'
 $shortcut.WorkingDirectory = $PSScriptRoot
+$shortcut.IconLocation = (Join-Path $PSScriptRoot 'src\paper_worker\paper-worker.ico') + ',0'
 $shortcut.Save()

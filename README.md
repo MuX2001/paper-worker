@@ -1,6 +1,6 @@
 # paper-worker
 
-输入 arXiv 链接、编号或本地 PDF，按目标 Obsidian Vault 的写作规则生成或复用笔记。同步 Zotero 时，书目加入选定分类，原文作为子附件保存。正式笔记保留 Personal Notes 和人工维护的属性。
+面向本地科研工作流的文献入库与上下文构建工具。输入 arXiv 链接、编号或本地 PDF，`paper-worker` 调用本地 Codex CLI，按目标 Obsidian Vault 的写作契约生成或复用结构化笔记；启用 Zotero 同步时，将书目归入指定分类并将原文保存为子附件。更新或复用正式笔记时，保留 `Personal Notes` 及人工维护的属性。
 
 <table>
   <tr>
@@ -13,9 +13,22 @@
   </tr>
 </table>
 
-## 快速开始
+## 设计定位
 
-在仓库根目录打开 PowerShell，用 Python 3.10 或更高版本安装，然后获取第一篇论文。
+`paper-worker` 针对本地 Agent 辅助文献工作流中的五个工程问题设计：
+
+- **一次性上下文构建与复用**：避免已读文献在后续检索或引用时反复解析原始 PDF 文本。入库阶段一次性完成文本提取、元数据对齐与结构化分析，沉淀为可复用的本地标准化上下文。
+- **约束输出结构**：直接调用 Agent 自由生成笔记易产生格式漂移与字段缺失。通过 Vault 根目录的 `.paper-worker.toml` 显式声明目录结构、模板、写作规则与参考范例，强制输出对齐既定规范。
+- **隔离执行与受控写入**：向 Agent 直接开放知识库写权限存在文件散落与破坏性覆盖的风险。生成过程全程隔离在运行缓存目录内，校验完成后执行原子提交，不侵入人工维护字段。
+- **Obsidian 与 Zotero 职责解耦**：在自动化评阅流程中手动维护 Zotero 效率低下；而在 Obsidian 中管理书目元数据，或通过第三方连接器将两端强行耦合，则会引入脆弱的状态依赖。`paper-worker` 仅作为轻量级单向入库工具一次性完成笔记生成与书目归档——入库完成后，Obsidian 仅承载文本知识库，Zotero 仅管理书目与附件，两端独立运行、互不干扰。如有需求可使用其他插件实现互通，本工具不实现该功能。
+- **自动化文献综述的前置底座**：通过幂等的 CLI JSON 接口（`fetch` / `lookup` / `ensure`）向下游暴露标准化本地文献索引，作为 Automated Literature Review 的前置基础设施。
+
+
+## 环境要求与快速开始
+
+前置依赖：Windows PowerShell、Python 3.10+。生成分析需预先登录 Codex CLI；使用本地书目同步需先启动 Zotero 10+ 并启用[本地 API](https://www.zotero.org/support/dev/web_api/v3/local_api)。
+
+在仓库根目录打开 PowerShell 安装环境，并抓取第一篇论文至本地缓存：
 
 ```powershell
 if (!(Test-Path '.venv')) { python -m venv .venv }
@@ -23,31 +36,36 @@ if (!(Test-Path '.venv')) { python -m venv .venv }
 .\.venv\Scripts\paper-worker.exe fetch 1706.03762v1 --json
 ```
 
-生成分析时需先登录 Codex CLI。可用 `.\.venv\Scripts\paper-worker.exe gui` 或已有桌面快捷方式打开界面，在「设置」选择 Vault 根目录。使用本地同步时先打开 Zotero 10+，启用[本地 API](https://www.zotero.org/support/dev/web_api/v3/local_api)。
+可通过 `.\.venv\Scripts\paper-worker.exe gui` 或桌面快捷方式启动图形界面，首次使用时在「设置」中指定 Obsidian Vault 根目录。
 
 ## 桌面入库
 
-1. 粘贴 arXiv 链接或编号，也可以拖入单篇 PDF、选择文件或把文件拖到 Windows 快捷方式上。启动时只填入来源，确认后再运行。
-2. 勾选 Zotero 时，点「选择 Zotero 目标分类」，输入任意层级的名称筛选。选中后核对完整路径。开始入库时，选择会保存到本机 `zotero.collection_key`，下次默认选中。新建分类后可点「刷新」。未选择或分类失效时不会写到根目录。
-3. 点「开始入库」生成或复用分析。已有笔记只缺附件或分类时，也可用「仅同步 Zotero」，不会调用 Codex，也不会改动笔记。Zotero 可能为多个写入步骤分别请求授权。已有条目保留其他分类，已存储的相同文件直接复用，文件不同则保留原附件。
-4. 顶部显示 Codex 账户周额度已用比例及本地重置时间。启动和任务结束后自动更新，也可点击刷新。该数值包含账户其他任务，读取失败不阻止入库。运行日志默认折叠。
+1. **指定来源**：粘贴 arXiv 链接或编号，或拖入单篇 PDF、手动选择文件、将 PDF 拖放至 Windows 快捷方式。启动时仅预填来源路径，人工确认后执行。
+2. **选择分类**：勾选 Zotero 后点击「选择 Zotero 目标分类」，支持按任意层级名称筛选并核对完整路径。执行入库时所选分类会持久化至本机 `zotero.collection_key` 作为下次默认项；在 Zotero 新建分类后点击「刷新」即可重载。未选择分类或目标分类失效时，拒绝向 Zotero 根目录写入。
+3. **执行同步**：点击「开始入库」生成或复用分析。若已有笔记仅缺少 PDF 附件或分类归属，可使用「仅同步 Zotero」（不调用 Codex，不改动笔记文件）。写入期间 Zotero 可能会分步请求本地授权。已存在的书目条目保留其原有其他分类；已存储的相同文件直接复用，内容不同的文件保留原附件。
+4. **状态监控**：顶部状态栏显示 Codex 账户周额度已用比例及本地重置时间（统计范围包含同账户下其他任务），在启动与任务结束时自动刷新，也可手动点击刷新；额度读取失败不阻塞入库。运行日志默认折叠。
 
-### 本地 PDF
+### 本地 PDF 处理规范
 
-优先采用 PDF 属性、首页标题或文件名。识别到明确 DOI 时，分析和书目同步会用 DOI 查询 [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)，查不到时沿用本地信息。未知年份留空。本地 PDF 以期刊文章类型登记，建议核对缺少 DOI 的条目。原文件不移动，分析使用运行目录内的副本。按内容 SHA-256 识别同一文件，名称变化不影响复用。已有关联笔记但文件版本不同时需人工核对。纯图片扫描件请先 OCR，或仅同步 Zotero 附件。
+- **元数据解析**：依次读取 PDF 内置属性、首页标题或文件名。识别到明确 DOI 时，分析与书目同步会向 [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) 查询标准元数据，未命中时回退至本地信息（未知年份留空）。本地 PDF 统一按「期刊文章」类型登记，建议对缺失 DOI 的条目进行人工核对。
+- **文件隔离与哈希判重**：不移动原始 PDF，分析过程仅操作运行目录内的副本。基于文件内容 `SHA-256` 判重，修改文件名不影响复用；若已有关联笔记但 PDF 内容版本不一致，需人工介入核对。
+- **扫描件限制**：纯图片扫描件需预先完成 OCR，或仅执行 Zotero 附件同步。
 
-## 两处配置
+## 配置结构
 
-| 位置 | 内容 |
-| --- | --- |
-| 本机 `config.yaml` | Vault 路径 `obsidian_vault_dir`、`cache_dir`、Codex 和 Zotero/GitHub/Supabase 设置。源码安装默认使用项目根目录，wheel 安装默认使用 `~/.paper-worker/`。CLI 支持 `--config <path>`。 |
-| Vault 根目录 `.paper-worker.toml` | 可同步的论文/综述目录、模板、写作规则、Skill、可选范例和格式要求。所有路径相对 Vault 根目录。 |
+本机环境参数与知识库写作契约相互分离：
 
-本地配置的完整字段见 [config.example.yaml](config.example.yaml)。运行缓存默认在本地配置旁的 `.cache/`。为支持原子提交，将缓存设在与 Vault 相同的卷上、Vault 目录之外。分析正文、简短 JSON 索引、快照和失败草稿均在运行目录内。
+| 配置文件 | 位置与加载优先级 | 配置项范围 |
+| --- | --- | --- |
+| `config.yaml` | 源码安装默认读取项目根目录；wheel 安装默认读取 `~/.paper-worker/`；CLI 支持 `--config <path>` 覆盖。 | `obsidian_vault_dir`、`cache_dir`、Codex 参数及 Zotero / GitHub / Supabase 连接设置。完整字段定义见 [`config.example.yaml`](config.example.yaml)。 |
+| `.paper-worker.toml` | 目标 Obsidian Vault 根目录（内部路径均相对于 Vault 根目录解析）。 | 允许同步的论文/综述目录、笔记模板、写作规则、关联 Skill、可选范例及格式约束。 |
 
-**Athena 迁移**只需将 [示例合约](examples/athena/.paper-worker.toml) 复制为 Vault 根目录的 `.paper-worker.toml`，即可沿用已有 paper-analysis Skill、模板和 Attention 范例。wheel 安装的示例位于安装环境的 `share/paper-worker/examples/athena/`。已有合约可逐项对照。其他 Vault 可从空目录开始；默认将新笔记写入 `papers/` 或 `surveys/`，不强制公式或 admonition。
+运行缓存默认位于本地配置文件同级的 `.cache/` 目录，用于存放分析正文、简短 JSON 索引、状态快照与失败草稿。为支持笔记写入时的原子提交，需将 `cache_dir` 配置在与 Vault 相同的磁盘卷上、且位于 Vault 目录之外。
 
-## 命令
+- **默认初始化**：未配置自定义契约的 Vault 可直接从空目录启动，新笔记默认写入 `papers/` 或 `surveys/`，不强制要求公式块或 Admonition 语法。
+- **示例合约（Athena 规范）迁移**：将 [`examples/athena/.paper-worker.toml`](examples/athena/.paper-worker.toml)（wheel 安装位于环境目录下的 `share/paper-worker/examples/athena/`）复制为 Vault 根目录的 `.paper-worker.toml`，即可直接启用配套的 `paper-analysis` Skill、模板与 Attention 范例；既有合约可按字段逐项对照迁移。
+
+## 命令行接口
 
 ```powershell
 .\.venv\Scripts\paper-worker.exe collections
@@ -60,14 +78,19 @@ if (!(Test-Path '.venv')) { python -m venv .venv }
 .\.venv\Scripts\paper-worker.exe poll --limit 3
 ```
 
-将示例 `ABCD1234` 替换为 `collections` 列出的目标分类 key。GUI 已记住目标时可省略 `--collection`。CLI 的 `run`、`ensure`、`sync-zotero` 支持单次指定分类。未配置 Zotero 分类且仅需笔记时可加 `--no-zotero`。远程队列仅接受 arXiv 来源。
+使用时将示例中的 `ABCD1234` 替换为 `collections` 输出的目标分类 Key；若 GUI 已保存默认分类则可省略 `--collection`。CLI 的 `run`、`ensure`、`sync-zotero` 均支持单次指定分类；未配置 Zotero 分类且仅需生成笔记时可附加 `--no-zotero`。远程队列消费（`poll`）仅接受 arXiv 来源。
 
-`fetch` 将元数据、PDF 和提取文本写到本机缓存，无需配置 Vault、Codex 或 Zotero。下游工具可按 JSON 中的绝对路径读取已取得的文件。
+### 子命令语义与复用边界
 
-`lookup` 只读。指定版本且按 arXiv ID 命中笔记时可离线查询；未指定版本或需按 DOI/标题补查时会请求 arXiv 元数据。`ensure` 和默认的 `run` 会在下载 PDF 前检查复用。同一版本的合格草稿直接返回 `reused`、`analysis_status: incomplete` 和 `reviewed: false`。新生成的草稿也标为未评审。GUI 和 `run` 在启用 Zotero 时仍会核对分类和附件，必要时重新获取原文。Agent 调用 `ensure` 命中笔记时继续跳过下载与书目写入。
+| 子命令 | 读写边界与复用行为 |
+| --- | --- |
+| `fetch` | **仅写入本地缓存**：拉取元数据、PDF 与提取文本，无需配置 Vault、Codex 或 Zotero。下游工具可直接按返回 JSON 中的绝对路径读取文件。 |
+| `lookup` | **只读查询**：指定明确版本号且按 arXiv ID 命中本地笔记时可完全离线返回；未指定版本号或需按 DOI / 标题补查时请求 arXiv 元数据。 |
+| `ensure` | **下游 Agent 幂等接口**：在下载 PDF 前检查复用。命中同版本合格草稿时直接返回 `reused`、`analysis_status: incomplete` 与 `reviewed: false`，并跳过原文下载与 Zotero 书目写入（新生成草稿同样标记为 `reviewed: false`）。 |
+| `run` | **完整入库管线**：同样在下载前执行复用检查；但启用 Zotero 时（含 GUI 模式）仍会核对目标分类与子附件完整性，缺失附件时重新获取原文补齐。 |
 
 ## 文档
 
-- [开发与下游对接](docs/DEVELOPMENT.md) — CLI 接口、Literature Review 调用示例和测试命令。
-- [版本计划](docs/PROJECT_PLAN.md) — v0.2 的交付范围、验收条件和后续任务。
-- [验证记录](docs/VERIFICATION.md) — 自动化测试、真实 arXiv 调用和实际联调进度。
+- [开发与下游对接](docs/DEVELOPMENT.md) — CLI JSON 协议定义、下游调用示例与测试命令。
+- [版本计划](docs/PROJECT_PLAN.md) — v0.2 交付范围、验收条件与后续任务。
+- [验证记录](docs/VERIFICATION.md) — 自动化测试、真实 arXiv 调用与双端联调进度。

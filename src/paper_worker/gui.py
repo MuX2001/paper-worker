@@ -27,6 +27,7 @@ LINE = ("#DCE1E9", "#3B424F")
 BLUE = ("#315CCA", "#4773E0")
 HOVER = ("#E7EDF9", "#303D5B")
 FONT = "Microsoft YaHei UI" if sys.platform == "win32" else "sans-serif"
+APP_ICON = Path(__file__).with_name("paper-worker.ico")
 
 
 class Desktop(ctk.CTk, TkinterDnD.DnDWrapper):
@@ -53,11 +54,21 @@ def create_root() -> Desktop:
                         os.environ[variable] = str(path)
                         break
     root = Desktop(fg_color=BG)
+    if sys.platform == "win32" and APP_ICON.is_file():
+        root.iconbitmap(default=str(APP_ICON))
     try:
         root.TkdndVersion = TkinterDnD._require(root)
     except RuntimeError:
         root.TkdndVersion = None
     return root
+
+
+def dialog_window(parent):
+    window = ctk.CTkToplevel(parent, fg_color=BG)
+    if sys.platform == "win32" and APP_ICON.is_file():
+        # CustomTkinter installs its own toplevel icon after 200 ms.
+        window.after(250, window.iconbitmap, str(APP_ICON))
+    return window
 
 
 def label(parent, text="", size=13, bold=False, color=INK, **kw):
@@ -323,7 +334,7 @@ class PaperWorkerApp:
         if not self.collections:
             self.refresh_collections()
             return
-        picker = ctk.CTkToplevel(self.root, fg_color=BG)
+        picker = dialog_window(self.root)
         picker.title("选择 Zotero 分类")
         picker.geometry("630x450")
         picker.transient(self.root)
@@ -387,7 +398,7 @@ class PaperWorkerApp:
         if self.settings and self.settings.winfo_exists():
             self.settings.focus()
             return
-        win = ctk.CTkToplevel(self.root, fg_color=BG)
+        win = dialog_window(self.root)
         self.settings = win
         win.title("入库设置")
         win.transient(self.root)
