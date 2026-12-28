@@ -30,6 +30,11 @@
 
 前置依赖：Windows PowerShell、Python 3.10+。生成分析需预先登录 Codex CLI；使用本地书目同步需先启动 Zotero 10+ 并启用[本地 API](https://www.zotero.org/support/dev/web_api/v3/local_api)。
 
+> [!TIP]
+> **Zotero 里有书目，却没有 PDF？**
+> - **从浏览器保存**时，请先安装并启用 [Zotero Connector](https://www.zotero.org/download/) 浏览器扩展，再确认能在浏览器中打开论文全文。
+> - **通过 `paper-worker` 本地同步**时，附件直接通过 Zotero 桌面端的本地 API 上传。请确认已启用本地 API，点击「仅同步 Zotero」重试，并在 Zotero 弹出授权提示时允许写入。
+
 在仓库根目录打开 PowerShell 安装环境，并抓取第一篇论文至本地缓存：
 
 ```powershell
