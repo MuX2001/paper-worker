@@ -15,11 +15,20 @@ def test_gui_background_and_settings(tmp_path):
     root.withdraw()
     app = PaperWorkerApp(root, tmp_path / "config.yaml")
     try:
-        assert str(app.poll_button["state"]) == "disabled"
+        assert str(app.poll_button.cget("state")) == "disabled"
         app.fields["obsidian_vault_dir"].set(str(tmp_path / "notes"))
         app.save()
         assert (tmp_path / "config.yaml").exists()
+        from types import SimpleNamespace
+
+        app.drop(SimpleNamespace(data="{D:/my folder/paper.pdf}"))
+        assert app.paper_input.get() == "D:/my folder/paper.pdf"
         app.paper_input.set("1706.03762")
+        app.start(False)
+        assert not app.busy and "目标分类" in app.status.get()
+        app.collections = {"Robotics / Motion": "LBRY1234"}
+        app.collection.set("Robotics / Motion")
+        app.refresh_quota = lambda: None
 
         def fake_run(*args, **kwargs):
             kwargs["log"]("Background progress")
@@ -33,7 +42,12 @@ def test_gui_background_and_settings(tmp_path):
                 time.sleep(0.02)
             runner.assert_called_once()
         assert not app.busy
-        assert app.status.get() == "Completed"
+        assert app.status.get() == "入库完成"
+        assert runner.call_args.args[1].zotero.collection_key == "LBRY1234"
+        app.toggle_log()
+        assert app.log_widget.frame.winfo_manager() == "grid"
+        app.toggle_log()
+        assert not app.log_widget.frame.winfo_manager()
         assert "Background progress" in app.log_widget.get("1.0", "end")
         assert str(app.log_widget["state"]) == "disabled"
     finally:

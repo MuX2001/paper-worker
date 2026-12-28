@@ -2,6 +2,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from .arxiv_client import normalize_arxiv_id
 from .config import Config
 from .pipeline import run_pipeline
 
@@ -67,7 +68,11 @@ def poll_queue(
             continue
         log(f"Queue task: {task['id']}")
         try:
-            result = runner(task["arxiv_input"], config, obsidian=obsidian, zotero=zotero, log=log)
+            # Remote queue entries may identify an arXiv PDF, never a local file.
+            value = task["arxiv_input"]
+            if str(value).strip().strip('"').lower().endswith(".pdf"):
+                value = normalize_arxiv_id(value)
+            result = runner(value, config, obsidian=obsidian, zotero=zotero, log=log)
             if getattr(result, "state", None) == "needs_review":
                 raise ValueError(result.match.detail)
             index = result.analysis

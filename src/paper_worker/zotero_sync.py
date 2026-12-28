@@ -1,14 +1,18 @@
-"""Bibliography registration independent of analysis, GitHub and Obsidian."""
+"""Synchronize a bibliographic item, its target collection, and the exact source PDF."""
 
 import re
-import uuid
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx
 
-from .arxiv_client import base_id, fetch_metadata, normalize_arxiv_id
-from .config import Config, ZoteroConfig
+from .arxiv_client import base_id, download_pdf, fetch_metadata, normalize_arxiv_id
+from .config import Config, ZoteroConfig, check_local_path
+from .local_pdf import LocalPDF, enrich_journal, read_local_pdf
 from .schemas import PaperMetadata
+from .vault import vault_root
+from .zotero_api import connect, require_collection
 
 
 @dataclass
@@ -18,14 +22,24 @@ class ZoteroRegistration:
     uri: str
     bibliography: dict = field(default_factory=dict)
 
+    attachment_key: str | None = None
+    source_sha256: str | None = None
+
     def note_fields(self) -> dict:
-        return {
+        fields = {
             **self.bibliography,
             "zotero_library": self.library,
             "zotero_key": self.key,
             "zotero_uri": self.uri,
             "zotero_status": "linked",
         }
+        if self.attachment_key:
+            fields.update(
+                zotero_attachment_key=self.attachment_key,
+                attachment_status="stored_verified",
+                analysis_source_sha256=self.source_sha256,
+            )
+        return fields
 
 
 def _normal(value: str) -> str:
@@ -40,14 +54,21 @@ def _doi(value: str) -> str:
 
 def _matches(item: dict, paper: PaperMetadata) -> bool:
     data = item.get("data", {})
-    if data.get("itemType") in {"attachment", "note", "annotation"}:
+    if data.get("deleted") or data.get("itemType") in {"attachment", "note", "annotation"}:
         return False
     text = " ".join(str(data.get(k, "")) for k in ("url", "archiveID", "extra", "DOI"))
     arxiv_match = bool(
-        re.search(r"(?<![\w.])" + re.escape(base_id(paper.arxiv_id)) + r"(?:v\d+)?(?![\d.])", text)
+        paper.arxiv_id
+        and re.search(
+            r"(?<![\w.])" + re.escape(base_id(paper.arxiv_id)) + r"(?:v\d+)?(?![\d.])", text
+        )
     )
     doi_match = bool(paper.doi and _doi(data.get("DOI", "")) == _doi(paper.doi))
     title_match = _normal(data.get("title", "")) == _normal(paper.title)
+    if paper.source_sha256 and f"Paper Worker SHA256: {paper.source_sha256}" in text:
+        return True
+    if (title_match or arxiv_match) and paper.doi and data.get("DOI") and not doi_match:
+        raise ValueError("Zotero 中存在 DOI 冲突，请核对已有条目")
     if title_match and not (arxiv_match or doi_match):
         names = [
             c.get("name") or (c.get("firstName", "") + " " + c.get("lastName", "")).strip()
@@ -95,79 +116,6 @@ def _registration(item: dict, config: ZoteroConfig) -> ZoteroRegistration:
     return ZoteroRegistration(library, key, uri, fields)
 
 
-def register_paper(paper: PaperMetadata, config: ZoteroConfig, *, log=print) -> ZoteroRegistration:
-    if not config.enabled:
-        raise ValueError(
-            "Zotero Web API credentials are incomplete; use local mode for desktop Zotero"
-        )
-    if config.library_type == "group" and not config.library_id:
-        raise ValueError("A Zotero group library ID is required")
-    if config.mode == "web":
-        return _register_web(paper, config, log)
-    library = ("users/" if config.library_type == "user" else "groups/") + (
-        config.library_id or "0"
-    )
-    with httpx.Client(
-        base_url="http://127.0.0.1:23119/api/", timeout=40, trust_env=False
-    ) as client:
-        response = client.get("")
-        response.raise_for_status()
-        server_id = response.headers.get("Zotero-Server-ID")
-        if not server_id:
-            raise RuntimeError("Local writes require Zotero 10 or newer")
-        client.headers["Zotero-Server-ID"] = server_id
-        found = []
-        start = 0
-        while True:
-            response = client.get(f"{library}/items/top", params={"limit": 100, "start": start})
-            response.raise_for_status()
-            batch = response.json()
-            found.extend(item for item in batch if _matches(item, paper))
-            if len(batch) < 100:
-                break
-            start += len(batch)
-        if len(found) > 1:
-            raise ValueError("Multiple Zotero items match this paper; no duplicate created")
-        if found:
-            log(f"Reusing Zotero item {found[0]['key']}")
-            return _registration(found[0], config)
-        # Public schema only; no paper content or private library data sent here.
-        with httpx.Client(timeout=30) as public:
-            template = public.get(
-                "https://api.zotero.org/items/new", params={"itemType": "preprint"}
-            )
-            template.raise_for_status()
-            payload = _payload(paper, config, template.json())
-        log("Waiting for Zotero's local write-authorization dialog (paper-worker)…")
-        authorization = client.post(
-            "local/authorize", json={"appName": "paper-worker"}, timeout=300
-        )
-        if authorization.status_code == 403:
-            raise RuntimeError("Zotero write authorization was denied; no item created")
-        authorization.raise_for_status()
-        key = authorization.json()["key"]
-        response = client.post(
-            f"{library}/items",
-            json=[payload],
-            headers={"Zotero-API-Key": key, "Zotero-Write-Token": uuid.uuid4().hex},
-        )
-        # No automatic write retry. A rerun reconciles the library before creating.
-        response.raise_for_status()
-        result = response.json()
-        if result.get("failed"):
-            raise RuntimeError(f"Zotero rejected bibliography: {result['failed']}")
-        item_key = result.get("success", {}).get("0") or result.get("successful", {}).get(
-            "0", {}
-        ).get("key")
-        if not item_key:
-            raise RuntimeError(
-                "Zotero creation response is uncertain; rerun to reconcile existing items"
-            )
-        response = client.get(f"{library}/items/{item_key}")
-        response.raise_for_status()
-        return _registration(response.json(), config)
-
-
 def _payload(paper: PaperMetadata, config: ZoteroConfig, template: dict) -> dict:
     template.update(
         {
@@ -175,13 +123,21 @@ def _payload(paper: PaperMetadata, config: ZoteroConfig, template: dict) -> dict
             "abstractNote": paper.abstract,
             "url": paper.url,
             "date": paper.published[:10],
-            "repository": "arXiv",
-            "archiveID": base_id(paper.arxiv_id),
-            "extra": f"arXiv: {base_id(paper.arxiv_id)}",
             "creators": [{"creatorType": "author", "name": name} for name in paper.authors],
             "tags": [],
         }
     )
+    if paper.arxiv_id:
+        identity = base_id(paper.arxiv_id)
+        template.update(
+            itemType="preprint", repository="arXiv", archiveID=identity, extra=f"arXiv: {identity}"
+        )
+    else:
+        template.update(
+            itemType="journalArticle",
+            publicationTitle=paper.venue,
+            extra=f"Paper Worker SHA256: {paper.source_sha256}",
+        )
     if paper.doi:
         template["DOI"] = paper.doi
     if config.collection_key:
@@ -189,18 +145,59 @@ def _payload(paper: PaperMetadata, config: ZoteroConfig, template: dict) -> dict
     return template
 
 
+def register_paper(
+    paper: PaperMetadata, config: ZoteroConfig, *, pdf: Path | None = None, log=print
+) -> ZoteroRegistration:
+    collection = require_collection(config) if pdf is not None or config.collection_key else ""
+    with connect(config, log) as api:
+        if collection:
+            target = api.get(f"collections/{collection}")
+            if target.get("key") != collection:
+                raise ValueError("所选 Zotero 分类已失效，请刷新后重新选择")
+        if api.local:
+            items = api.pages("items/top")
+        else:
+            queries = [
+                paper.title,
+                paper.doi,
+                base_id(paper.arxiv_id) if paper.arxiv_id else paper.source_sha256,
+            ]
+            items = (
+                item
+                for q in queries
+                if q
+                for item in api.pages("items/top", q=q, qmode="everything")
+            )
+        found = {item["key"]: item for item in items if _matches(item, paper)}
+        if len(found) > 1:
+            raise ValueError("Multiple Zotero items match this paper; no duplicate created")
+        if found:
+            item = next(iter(found.values()))
+            log(f"复用 Zotero 条目 {item['key']}")
+            if collection:
+                api.add_collection(item, collection)
+        else:
+            key = api.create(_payload(paper, config, {}))
+            item = api.get(f"items/{key}")
+        registration = _registration(item, config)
+        if pdf is not None:
+            registration.attachment_key, registration.source_sha256 = api.store_pdf(
+                registration.key, pdf
+            )
+        return registration
+
+
 def _register_web(
     paper: PaperMetadata, config: ZoteroConfig, log, client=None
 ) -> ZoteroRegistration:
-    from pyzotero import zotero
-
-    if client is None:
-        client = zotero.Zotero(
-            config.library_id, config.library_type, config.api_key.get_secret_value()
-        )
+    """Compatibility path for callers supplying their own Pyzotero client."""
     # Query identifiers separately; existing older registrations may use a title only.
     candidates = {}
-    for query in (base_id(paper.arxiv_id), paper.doi, paper.title):
+    for query in (
+        base_id(paper.arxiv_id) if paper.arxiv_id else paper.source_sha256,
+        paper.doi,
+        paper.title,
+    ):
         if query:
             for item in client.everything(client.items(q=query, qmode="everything")):
                 if _matches(item, paper):
@@ -209,9 +206,21 @@ def _register_web(
         raise ValueError("Multiple Zotero items match this paper; no duplicate created")
     if candidates:
         item = next(iter(candidates.values()))
+        if config.collection_key and config.collection_key not in item["data"].get(
+            "collections", []
+        ):
+            client.addto_collection(config.collection_key, item)
         log(f"Reusing Zotero item {item['key']}")
     else:
-        result = client.create_items([_payload(paper, config, client.item_template("preprint"))])
+        result = client.create_items(
+            [
+                _payload(
+                    paper,
+                    config,
+                    client.item_template("preprint" if paper.arxiv_id else "journalArticle"),
+                )
+            ]
+        )
         if result.get("failed"):
             raise RuntimeError(f"Zotero rejected bibliography: {result['failed']}")
         key = result.get("success", {}).get("0") or result.get("successful", {}).get("0", {}).get(
@@ -223,11 +232,25 @@ def _register_web(
     return _registration(item, config)
 
 
-def sync_zotero(value: str, config: Config, *, log=print) -> ZoteroRegistration:
-    arxiv_id = normalize_arxiv_id(value)
-    log(f"Fetching bibliography for arXiv {arxiv_id}")
-    with httpx.Client(timeout=90, follow_redirects=True) as client:
-        paper = fetch_metadata(arxiv_id, client)
-    result = register_paper(paper, config.zotero, log=log)
+def sync_zotero(value: str | LocalPDF, config: Config, *, log=print) -> ZoteroRegistration:
+    require_collection(config.zotero)
+    cache = config.cache_dir.expanduser().resolve()
+    check_local_path(cache, vault_root(config.obsidian_vault_dir))
+    local = value if isinstance(value, LocalPDF) else read_local_pdf(value)
+    cache.mkdir(parents=True, exist_ok=True)
+    with (
+        tempfile.TemporaryDirectory(dir=cache) as folder,
+        httpx.Client(timeout=90, follow_redirects=True) as client,
+    ):
+        if local:
+            paper = local.paper
+            enrich_journal(paper, client, log)
+            pdf = local.stage(Path(folder))
+        else:
+            arxiv_id = normalize_arxiv_id(value)
+            log(f"获取 arXiv {arxiv_id} 的书目与 PDF")
+            paper = fetch_metadata(arxiv_id, client)
+            pdf = download_pdf(paper, Path(folder), client)
+        result = register_paper(paper, config.zotero, pdf=pdf, log=log)
     log(f"Zotero: {result.uri}")
     return result

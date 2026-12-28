@@ -113,3 +113,16 @@ def test_supabase_sdk_wire_contract(analysis):
         )
     assert result.done == 1
     assert [request.method for request in requests] == ["GET", "PATCH", "PATCH"]
+
+
+def test_queue_does_not_accept_local_file(tmp_path):
+    from unittest.mock import Mock
+
+    pdf = tmp_path / "private.pdf"
+    pdf.write_bytes(b"%PDF-test")
+    queue = FakeQueue([{"id": "1", "status": "pending", "arxiv_input": str(pdf)}])
+    cfg = Config(supabase=SupabaseConfig(url="https://example.supabase.co", key="secret"))
+    runner = Mock()
+    result = poll_queue(cfg, client=queue, runner=runner)
+    assert result.failed == 1
+    runner.assert_not_called()

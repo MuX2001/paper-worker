@@ -38,11 +38,18 @@ class PaperMetadata(BaseModel):
     url: str
     pdf_url: str
     doi: str = ""
+    source_sha256: str = Field(default="", pattern="^(?:[0-9a-f]{64})?$")
+    venue: str = ""
+
+    @property
+    def source_id(self) -> str:
+        return self.arxiv_id or f"sha256:{self.source_sha256}"
 
 
 class FetchResult(BaseModel):
     schema_version: Literal[1] = 1
     arxiv_id: str
+    source_sha256: str | None = None
     metadata_path: Path | None = None
     pdf_path: Path | None = None
     text_path: Path | None = None

@@ -67,6 +67,8 @@ def find_existing(
     vault: Vault, arxiv_id: str, paper: PaperMetadata | None = None, registration=None
 ) -> Path | None:
     candidates = []
+    digest = paper.source_sha256 if paper and not arxiv_id else ""
+    identity = digest or base_id(arxiv_id)
     root = vault.root
     for path in _note_paths(root):
         if path == vault.template or path in vault.rules:
@@ -76,15 +78,13 @@ def find_existing(
             meta = frontmatter(raw)
         except (ValueError, yaml.YAMLError) as exc:
             content = raw.decode("utf-8-sig", errors="replace")
-            if base_id(arxiv_id) in content or (
-                paper and normalized(paper.title) in normalized(content)
-            ):
+            if identity in content or (paper and normalized(paper.title) in normalized(content)):
                 raise NoteConflict(
                     f"Potential matching note has invalid metadata; review {path}"
                 ) from exc
             continue
-        matched = False
-        if meta.get("arxiv_id"):
+        matched = bool(digest and meta.get("analysis_source_sha256") == digest)
+        if arxiv_id and meta.get("arxiv_id"):
             try:
                 matched = base_id(str(meta["arxiv_id"])) == base_id(arxiv_id)
             except ValueError:
@@ -93,7 +93,7 @@ def find_existing(
             doi_match = normalized_doi(meta["doi"]) == normalized_doi(paper.doi)
             if matched and not doi_match:
                 raise NoteConflict(f"Conflicting DOI/arXiv identity: {path}")
-            if doi_match and meta.get("arxiv_id") and not matched:
+            if doi_match and arxiv_id and meta.get("arxiv_id") and not matched:
                 raise NoteConflict(f"Conflicting DOI/arXiv identity: {path}")
             matched = matched or doi_match
         if (
@@ -101,7 +101,7 @@ def find_existing(
             and meta.get("zotero_library") == registration.library
             and meta.get("zotero_key") == registration.key
         ):
-            if (meta.get("arxiv_id") and not matched) or (
+            if (arxiv_id and meta.get("arxiv_id") and not matched) or (
                 paper
                 and paper.doi
                 and meta.get("doi")
@@ -118,8 +118,10 @@ def find_existing(
             authors = meta.get("authors") or []
             if isinstance(authors, str):
                 authors = [authors]
-            if str(meta.get("year", "")) != paper.published[:4] or not (
-                {normalized(a) for a in authors} & {normalized(a) for a in paper.authors}
+            if (
+                not paper.published
+                or str(meta.get("year", "")) != paper.published[:4]
+                or not ({normalized(a) for a in authors} & {normalized(a) for a in paper.authors})
             ):
                 raise NoteConflict(f"Title match needs author/year identity review: {path}")
             if meta.get("arxiv_id") or (paper.doi and meta.get("doi")):
@@ -172,7 +174,19 @@ def inspect_note(
     except ValueError as exc:
         result.state, result.detail = "needs_review", str(exc)
         return result
-    requested = arxiv_id[len(base_id(arxiv_id)) :]
+    local = bool(paper and paper.source_sha256 and not arxiv_id)
+    if local and (
+        meta.get("arxiv_id") or meta.get("analysis_source_sha256") != paper.source_sha256
+    ):
+        result.state, result.detail = (
+            "needs_review",
+            "已有同名或同 DOI 笔记，但 PDF 来源不同，请核对版本",
+        )
+        return result
+    if not local and revision.startswith("sha256:"):
+        result.state, result.detail = "needs_review", "已有本地 PDF 分析，请核对版本"
+        return result
+    requested = "" if local else arxiv_id[len(base_id(arxiv_id)) :]
     if (
         re.fullmatch(r"v[1-9]\d*", revision)
         and requested
@@ -186,10 +200,13 @@ def inspect_note(
     try:
         if status not in ("complete", "incomplete"):
             raise ValueError("Existing analysis is pending")
-        if not re.fullmatch(r"v[1-9]\d*", revision) or base_id(arxiv_id) + revision != arxiv_id:
-            raise ValueError("Different or unresolved source revision")
         source = str(meta.get("analysis_source", ""))
-        if normalize_arxiv_id(source) != arxiv_id:
+        if local:
+            if revision != paper.source_id or source != paper.pdf_url:
+                raise ValueError("PDF source or version mismatch")
+        elif not re.fullmatch(r"v[1-9]\d*", revision) or base_id(arxiv_id) + revision != arxiv_id:
+            raise ValueError("Different or unresolved source revision")
+        elif normalize_arxiv_id(source) != arxiv_id:
             raise ValueError("Source does not identify the requested arXiv revision")
         check_body(body, vault.settings.formatting)
         result.body_digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
@@ -241,16 +258,27 @@ def export_note(
         fields = {
             "title": paper.title,
             "authors": paper.authors,
-            "year": int(paper.published[:4]),
-            "arxiv_id": base_id(paper.arxiv_id),
+            "year": int(paper.published[:4]) if paper.published[:4].isdigit() else None,
+            "arxiv_id": base_id(paper.arxiv_id) if paper.arxiv_id else "",
             "url": paper.url,
             "analysis_status": "incomplete",
             "analysis_source": paper.pdf_url,
-            "analysis_version": paper.arxiv_id[len(base_id(paper.arxiv_id)) :]
-            or "unresolved arXiv revision",
+            "analysis_version": (
+                paper.arxiv_id[len(base_id(paper.arxiv_id)) :] or "unresolved arXiv revision"
+            )
+            if paper.arxiv_id
+            else paper.source_id,
             "analysis_date": datetime.now().astimezone().date().isoformat(),
             "analysis_spec": str(meta.get("analysis_spec") or "1.1"),
         }
+        if paper.venue:
+            fields["venue"] = paper.venue
+        if paper.source_sha256:
+            fields["analysis_source_sha256"] = paper.source_sha256
+        if meta.get("zotero_attachment_key") and not getattr(registration, "attachment_key", None):
+            fields.update(attachment_status="pending", zotero_attachment_key="")
+            if not paper.source_sha256:
+                fields["analysis_source_sha256"] = ""
         if paper.doi:
             fields["doi"] = paper.doi
         if registration:
@@ -294,7 +322,11 @@ def export_note(
         folder.mkdir(parents=True, exist_ok=True)
         name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", paper.title).strip(" .")[:130]
         if not name or re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", name):
-            name = "Paper-" + base_id(paper.arxiv_id).replace("/", "_")
+            name = "Paper-" + (
+                base_id(paper.arxiv_id).replace("/", "_")
+                if paper.arxiv_id
+                else paper.source_sha256[:16]
+            )
         destination = folder / (name + ".md")
         try:
             if sys.platform == "win32":

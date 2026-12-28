@@ -11,7 +11,7 @@ from .pipeline import fetch_sources, run_pipeline
 from .pipeline import lookup as lookup_paper
 from .schemas import FetchResult
 
-app = typer.Typer(no_args_is_help=True, help="Local arXiv analysis and archiving")
+app = typer.Typer(no_args_is_help=True, help="Archive arXiv papers and local PDFs")
 
 
 @app.callback()
@@ -19,19 +19,41 @@ def main():
     """Process papers locally."""
 
 
+def _settings(config: Path, collection: str = ""):
+    settings = load_config(config)
+    if collection:
+        settings.zotero.collection_key = collection.strip()
+    return settings
+
+
+@app.command()
+def collections(config: Path = DEFAULT_CONFIG):
+    """List Zotero collection keys and their full paths."""
+    from .zotero_api import list_collections
+
+    try:
+        for name, key in list_collections(load_config(config).zotero).items():
+            typer.echo(f"{key}  {name}")
+    except Exception as exc:
+        typer.echo(f"Zotero error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
 @app.command()
 def run(
-    arxiv_url_or_id: str,
+    source: str,
     no_zotero: bool = typer.Option(False, "--no-zotero"),
+    collection: str = typer.Option("", "--collection", help="Zotero target collection key."),
     no_obsidian: bool = typer.Option(False, "--no-obsidian"),
     config: Path = DEFAULT_CONFIG,
 ):
-    """Analyze one paper and export its results."""
+    """Analyze an arXiv ID, URL or local PDF and export the results."""
     try:
         result = run_pipeline(
-            arxiv_url_or_id,
-            load_config(config),
+            source,
+            _settings(config, collection),
             obsidian=not no_obsidian,
+            sync_reused=True,
             zotero=not no_zotero,
             log=typer.echo,
         )
@@ -42,14 +64,14 @@ def run(
         raise typer.Exit(1) from exc
 
 
-def _agent_command(value, config_path, json_output, *, ensure, zotero=True):
+def _agent_command(value, config_path, json_output, *, ensure, zotero=True, collection=""):
     def log(message):
         typer.echo(message, err=json_output)
 
     exit_code = 0
     config = None
     try:
-        config = load_config(config_path)
+        config = _settings(config_path, collection)
         result = (
             run_pipeline(value, config, log=log, zotero=zotero)
             if ensure
@@ -94,17 +116,17 @@ def _agent_command(value, config_path, json_output, *, ensure, zotero=True):
 
 @app.command()
 def fetch(
-    arxiv_url_or_id: str,
+    source: str,
     json_output: bool = typer.Option(False, "--json"),
     config: Path = DEFAULT_CONFIG,
 ):
-    """Fetch arXiv metadata, PDF and extracted text for a downstream reader."""
+    """Read an arXiv ID, URL or local PDF and return metadata, PDF and extracted text for a downstream reader."""
     try:
-        result = fetch_sources(arxiv_url_or_id, load_config(config))
+        result = fetch_sources(source, load_config(config))
     except Exception as exc:
         # A YAML parser error can quote credentials from the original config line.
         detail = "Invalid configuration YAML" if isinstance(exc, yaml.YAMLError) else str(exc)
-        result = FetchResult(arxiv_id=arxiv_url_or_id, error_code="execution_failed", detail=detail)
+        result = FetchResult(arxiv_id=source, error_code="execution_failed", detail=detail)
     if json_output:
         typer.echo(json.dumps(result.model_dump(mode="json"), ensure_ascii=True))
     else:
@@ -120,23 +142,26 @@ def fetch(
 
 @app.command()
 def lookup(
-    arxiv_url_or_id: str,
+    source: str,
     json_output: bool = typer.Option(False, "--json"),
     config: Path = DEFAULT_CONFIG,
 ):
     """Look up a note and check its source revision and writing contract."""
-    _agent_command(arxiv_url_or_id, config, json_output, ensure=False)
+    _agent_command(source, config, json_output, ensure=False)
 
 
 @app.command()
 def ensure(
-    arxiv_url_or_id: str,
+    source: str,
     json_output: bool = typer.Option(False, "--json"),
     no_zotero: bool = typer.Option(False, "--no-zotero"),
+    collection: str = typer.Option("", "--collection", help="Zotero target collection key."),
     config: Path = DEFAULT_CONFIG,
 ):
     """Reuse a valid analysis or generate one."""
-    _agent_command(arxiv_url_or_id, config, json_output, ensure=True, zotero=not no_zotero)
+    _agent_command(
+        source, config, json_output, ensure=True, zotero=not no_zotero, collection=collection
+    )
 
 
 @app.command()
@@ -154,24 +179,24 @@ def poll(limit: int = typer.Option(3, min=1), config: Path = DEFAULT_CONFIG):
 
 
 @app.command("sync-zotero")
-def sync_zotero_command(arxiv_url_or_id: str, config: Path = DEFAULT_CONFIG):
-    """Register bibliography only: no Codex, GitHub, PDF download or note generation."""
+def sync_zotero_command(source: str, config: Path = DEFAULT_CONFIG, collection: str = ""):
+    """Sync bibliography, collection and PDF without running Codex or editing notes."""
     from .zotero_sync import sync_zotero
 
     try:
-        sync_zotero(arxiv_url_or_id, load_config(config), log=typer.echo)
+        sync_zotero(source, _settings(config, collection), log=typer.echo)
     except Exception as exc:
         typer.echo(f"Zotero error: {exc}", err=True)
         raise typer.Exit(1) from exc
 
 
 @app.command()
-def gui(config: Path = DEFAULT_CONFIG):
+def gui(source: str = typer.Argument(""), config: Path = DEFAULT_CONFIG):
     """Open the desktop runner and settings."""
     from .gui import launch_gui
 
     try:
-        launch_gui(config)
+        launch_gui(config, source)
     except Exception as exc:
         typer.echo(f"GUI error: {exc}", err=True)
         raise typer.Exit(1) from exc

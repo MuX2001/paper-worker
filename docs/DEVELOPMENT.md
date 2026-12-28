@@ -14,11 +14,11 @@
 
 ## Agent CLI v1
 
-`fetch`、`lookup` 和 `ensure` 接受 arXiv ID 或 URL。有效命令使用 `--json` 时，stdout 只包含一个 JSON 对象，进度日志写到 stderr。调用方可用 `--config <path>` 指定本机 YAML 配置。相对缓存路径以配置文件所在目录为基准，因此从其他工作目录启动也能找到同一份配置对应的产物。
+`fetch`、`lookup` 和 `ensure` 接受 arXiv ID、URL 或本地 PDF 路径。本地 PDF 的 `arxiv_id` 为空字符串，`source_sha256` 标识文件内容，`analysis_source` 为 `urn:sha256:<摘要>`，`analysis_version` 为 `sha256:<摘要>`。有效命令使用 `--json` 时，stdout 只包含一个 JSON 对象，进度日志写到 stderr。调用方可用 `--config <path>` 指定本机 YAML 配置。相对缓存路径以配置文件所在目录为基准，因此从其他工作目录启动也能找到同一份配置对应的产物。
 
 ### 原文获取
 
-`fetch <id> --json` 的 `schema_version` 为 `1`。成功取得材料时，`arxiv_id` 含精确版本。无版本输入以 arXiv 元数据解析的版本为准，显式版本必须匹配。每次调用在本机缓存创建独立目录，返回三个可空的本机绝对路径。
+`fetch <id> --json` 的 `schema_version` 为 `1`。成功取得 arXiv 材料时，`arxiv_id` 含精确版本。无版本输入以 arXiv 元数据解析的版本为准，显式版本必须匹配。每次调用在本机缓存创建独立目录，返回三个可空的本机绝对路径。
 
 | `status` | 可读取的路径 | `error_code` | 退出码 |
 | --- | --- | --- | --- |
@@ -84,9 +84,9 @@ else:
 | 命令 | 行为及配置 |
 | --- | --- |
 | `run <id>` | 执行单篇分析，默认登记 Zotero 并导出到 Vault。`--no-zotero` 跳过书目登记，`--no-obsidian` 将分析保留在本机工作目录。 |
-| `sync-zotero <id>` | 只同步书目，复用匹配项或创建预印本条目。本地模式需要 Zotero 开启本地 API，新建条目时会请求桌面授权。Web 模式使用配置中的库 ID 和 API key。 |
+| `sync-zotero <id>` | 同步书目、目标分类和存储型 PDF 子附件。本地模式使用 Zotero 10+ 本地 API，每次写入可能单独请求授权。Web 模式使用配置中的库 ID 和 API key。 |
 | `poll --limit N` | 从 Supabase 的 `paper_tasks` 表按创建时间处理最多 N 个待办，默认 3 个。配置 `supabase.url` 和 `supabase.key` 后运行。成功回写 `done` 与结果，失败回写 `failed` 和原因。表结构见 [supabase.sql](../sql/supabase.sql)。 |
-| `gui` | Run 页可启动分析、单独同步 Zotero 或处理队列。Settings 页保存本机配置。 |
+| `gui` | 启动入库面板，支持拖入本地 PDF、选择分类、查看账户周额度和单独同步 Zotero。配置 Supabase 后可处理队列。 |
 
 ## 开发与验证
 
@@ -101,3 +101,9 @@ else:
 ```
 
 `tests/fixtures/flattened.md` 与 `rich.md` 对应同一数学概念的两种写法。测试覆盖初稿、修复、候选及最终 Markdown、人工区域保护、裸库写入隔离、并发提交和从另一进程解析 CLI JSON。HTTP 和 Codex 使用受控替身。科研内容质量和 Obsidian 插件阅读视图需要独立的实机评审。
+
+### 入库与复用
+
+`collections` 列出当前库的分类 key 和完整路径。同步必须显式选择目标，`--collection` 可覆盖已保存的 key。`run` 与桌面面板即使复用笔记也会补齐所选分类与 PDF，`ensure` 复用时不做外部写入。Zotero 书目和附件写入可能部分成功，失败时重跑会先核对已有条目与附件，避免覆盖不同版本。新建笔记记录已核验附件的 key 和源文件摘要，已复用的笔记不回写。
+
+[Zotero 本地写入与授权](https://www.zotero.org/support/dev/web_api/v3/local_api)和 [Web 附件上传](https://www.zotero.org/support/dev/web_api/v3/file_upload)共用三阶段流程。Codex 用量通过 [App Server](https://learn.chatgpt.com/docs/app-server) 的 `account/rateLimits/read` 查询，按 10,080 分钟识别周窗口。
