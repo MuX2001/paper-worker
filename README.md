@@ -1,5 +1,7 @@
 # paper-worker
 
+> **You Only Read Once.** 一次精读，随时复用。
+
 面向本地科研工作流的文献入库与上下文构建工具。输入 arXiv 链接、编号或本地 PDF，`paper-worker` 调用本地 Codex CLI，按目标 Obsidian Vault 的写作契约生成或复用结构化笔记；启用 Zotero 同步时，将书目归入指定分类并将原文保存为子附件。更新或复用正式笔记时，保留 `Personal Notes` 及人工维护的属性。
 
 <table>
