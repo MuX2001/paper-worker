@@ -94,3 +94,15 @@ if (!(Test-Path '.venv')) { python -m venv .venv }
 - [开发与下游对接](docs/DEVELOPMENT.md) — CLI JSON 协议定义、下游调用示例与测试命令。
 - [版本计划](docs/PROJECT_PLAN.md) — v0.2 交付范围、验收条件与后续任务。
 - [验证记录](docs/VERIFICATION.md) — 自动化测试、真实 arXiv 调用与双端联调进度。
+
+## 适用范围与维护约定
+
+`paper-worker` 是我为自己的科研工作流写的工具，按现状公开。后续更新以我的实际使用需求为准。
+
+完整入库流程仅在 **Windows（PowerShell）+ Codex CLI + Obsidian + Zotero 10+（本地 API）** 下验证过。macOS、Linux 桌面环境及旧版 Zotero 未做适配。纯图片扫描件请先自行完成 OCR。
+
+工具按次解析文献并单向入库，不在 Obsidian 与 Zotero 之间持续双向同步，也不内置第三方大模型 SDK 或提供密钥托管。笔记模板和写作规范可通过 `.paper-worker.toml` 自行配置。
+
+**Issue 仅用于报告在上述环境中可复现、且阻塞核心入库流程的缺陷。** 请附上相关软件版本、最小复现步骤和脱敏后的报错信息。信息不全或超出维护范围的 Issue 可能会被直接关闭，恕不逐一回复。
+
+我不提供一对一的安装、配置或排障支持，也不受理功能扩展和平台适配请求。如需定制，请自行 Fork 修改。
