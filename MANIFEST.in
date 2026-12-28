@@ -1,5 +1,6 @@
 include config.example.yaml
 include docs/*.md
+include docs/screenshots/*.png
 recursive-include sql *.sql
 recursive-include src/paper_worker/prompts *.txt
 recursive-include tests/fixtures *.md *.py

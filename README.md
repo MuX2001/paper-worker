@@ -2,6 +2,17 @@
 
 输入 arXiv 链接、编号或本地 PDF，按目标 Obsidian Vault 的写作规则生成或复用笔记。同步 Zotero 时，书目加入选定分类，原文作为子附件保存。正式笔记保留 Personal Notes 和人工维护的属性。
 
+<table>
+  <tr>
+    <th width="50%">论文入库</th>
+    <th width="50%">搜索 Zotero 子分类</th>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/import-paper.png"><img src="docs/screenshots/import-paper.png" alt="输入 arXiv 链接，确认 Obsidian 仓库和 Zotero 目标分类" /></a></td>
+    <td><a href="docs/screenshots/zotero-collections.png"><img src="docs/screenshots/zotero-collections.png" alt="按“机器学习”筛选分类，查看 Transformer 的完整路径" /></a></td>
+  </tr>
+</table>
+
 ## 快速开始
 
 在仓库根目录打开 PowerShell，用 Python 3.10 或更高版本安装，然后获取第一篇论文。
