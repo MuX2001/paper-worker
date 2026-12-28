@@ -21,7 +21,7 @@ from .obsidian import NoteMatch, export_note, inspect_note
 from .schemas import FetchResult, PaperAnalysis, PaperMetadata
 from .vault import Vault, vault_root
 from .zotero_api import require_collection
-from .zotero_sync import register_paper, sync_zotero
+from .zotero_sync import BIBLIOGRAPHY_ONLY, download_for_zotero, register_paper, sync_zotero
 
 
 @dataclass
@@ -43,6 +43,11 @@ class PipelineResult:
         extra = {}
         if self.metadata and self.metadata.source_sha256:
             extra = {"source_sha256": self.metadata.source_sha256, "doi": self.metadata.doi}
+        error_code = "review_required" if self.state == "needs_review" else None
+        detail = self.match.detail
+        if self.state == "partial":
+            error_code, detail = "pdf_unavailable", BIBLIOGRAPHY_ONLY
+            extra.update(zotero_key=self.zotero_key, zotero_uri=self.zotero_uri)
         return {
             **extra,
             "schema_version": 1,
@@ -53,9 +58,11 @@ class PipelineResult:
             "analysis_status": self.match.status,
             "reviewed": {"complete": True, "incomplete": False}.get(self.match.status),
             "run_id": self.workspace.name if self.workspace else None,
-            "analysis_path": str(self.workspace / "analysis.md") if self.workspace else None,
-            "error_code": "review_required" if self.state == "needs_review" else None,
-            "detail": self.match.detail,
+            "analysis_path": (
+                str(self.workspace / "analysis.md") if self.workspace and self.analysis else None
+            ),
+            "error_code": error_code,
+            "detail": detail,
         }
 
 
@@ -165,6 +172,14 @@ def fetch_sources(value: str, config: Config) -> FetchResult:
     return result
 
 
+def _register_source(paper, config, workspace, pdf, log):
+    registration = register_paper(paper, config.zotero, pdf=pdf, log=log)
+    (workspace / "zotero.json").write_text(
+        json.dumps(asdict(registration), ensure_ascii=False), encoding="utf-8"
+    )
+    return registration
+
+
 def run_pipeline(
     value: str,
     config: Config,
@@ -192,6 +207,8 @@ def run_pipeline(
                 if zotero and sync_reused:
                     reg = sync_zotero(local or found.arxiv_id, config, log=log)
                     found.zotero_key, found.zotero_uri = reg.key, reg.uri
+                    if reg.attachment_key is None:
+                        found.state = "partial"
                 return found
             if found.state == "needs_review":
                 return found
@@ -213,17 +230,31 @@ def run_pipeline(
                 "Set cache_dir outside the vault on the same volume for atomic note export"
             )
         log("读取本地 PDF" if local else f"Downloading {paper.arxiv_id}")
-        pdf = local.stage(workspace) if local else download_pdf(paper, workspace, client)
+        if local:
+            pdf = local.stage(workspace)
+        elif zotero:
+            pdf = download_for_zotero(paper, workspace, client, log)
+        else:
+            pdf = download_pdf(paper, workspace, client)
+        (workspace / "metadata.json").write_text(paper.model_dump_json(indent=2), encoding="utf-8")
+        if zotero and pdf is None:
+            registration = _register_source(paper, config, workspace, None, log)
+            log(f"{BIBLIOGRAPHY_ONLY}：{registration.uri}")
+            return PipelineResult(
+                paper.arxiv_id,
+                "partial",
+                NoteMatch(),
+                metadata=paper,
+                workspace=workspace,
+                zotero_key=registration.key,
+                zotero_uri=registration.uri,
+            )
         full_text, link_text = extract_text(pdf, require_text=True)
         (workspace / "paper.txt").write_text(full_text, encoding="utf-8")
-        (workspace / "metadata.json").write_text(paper.model_dump_json(indent=2), encoding="utf-8")
         registration = None
         if zotero:
             log("登记 Zotero 书目和 PDF")
-            registration = register_paper(paper, config.zotero, pdf=pdf, log=log)
-            (workspace / "zotero.json").write_text(
-                json.dumps(asdict(registration), ensure_ascii=False), encoding="utf-8"
-            )
+            registration = _register_source(paper, config, workspace, pdf, log)
             if obsidian:
                 match = inspect_note(vault, paper.arxiv_id, paper, registration)
                 if match.state in ("available", "needs_review"):

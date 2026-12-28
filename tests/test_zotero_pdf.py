@@ -5,15 +5,19 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from typer.testing import CliRunner
 
-from paper_worker.config import ZoteroConfig
+from paper_worker.cli import app
+from paper_worker.config import Config, ZoteroConfig, save_config
+from paper_worker.pipeline import run_pipeline
 from paper_worker.zotero_api import LOCAL, list_collections
-from paper_worker.zotero_sync import register_paper
+from paper_worker.zotero_sync import BIBLIOGRAPHY_ONLY, register_paper, sync_zotero
 
 
 class Library:
     def __init__(self, content, *, web=False):
         self.content = content
+        self.download = httpx.Response(503)
         self.md5 = hashlib.md5(content, usedforsecurity=False).hexdigest()
         self.web = web
         self.parent = None
@@ -27,6 +31,17 @@ class Library:
 
     def __call__(self, request):
         url = str(request.url)
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(
+                200,
+                text='<feed xmlns="http://www.w3.org/2005/Atom"><entry>'
+                "<id>https://arxiv.org/abs/1706.03762v1</id>"
+                "<title>Attention Is All You Need</title></entry></feed>",
+            )
+        if url == "https://arxiv.org/pdf/1706.03762v1":
+            if isinstance(self.download, Exception):
+                raise self.download
+            return self.download
         path = request.url.path.removeprefix("/api").removeprefix("/users/0")
         if path == "/":
             return httpx.Response(200, headers={"Zotero-Server-ID": "instance"})
@@ -174,9 +189,6 @@ def test_reconcile_existing_preserve_other_memberships_and_resume(tmp_path, libr
 
 
 def test_zotero_only_pdf_keeps_source(tmp_path, library):
-    from paper_worker.config import Config
-    from paper_worker.zotero_sync import sync_zotero
-
     source = tmp_path / "期刊 article.pdf"
     source.write_bytes(library.content)
     config = Config(cache_dir=tmp_path / "cache", zotero={"collection_key": "COLL1234"})
@@ -187,3 +199,76 @@ def test_zotero_only_pdf_keeps_source(tmp_path, library):
     assert library.parent["data"]["itemType"] == "journalArticle"
     assert "archiveID" not in library.parent["data"]
     assert len(library.children) == 1
+
+
+@pytest.fixture
+def import_config(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    return Config(
+        obsidian_vault_dir=vault,
+        cache_dir=tmp_path / "cache",
+        zotero={"collection_key": "COLL1234"},
+    )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.Response(503),
+        httpx.ReadTimeout("timeout"),
+        httpx.Response(200, text="<html>blocked</html>"),
+    ],
+)
+def test_download_failure_registers_once_then_retry_attaches(library, import_config, failure):
+    library.download = failure
+    with (
+        patch("paper_worker.pipeline.run_codex", side_effect=AssertionError),
+        patch("paper_worker.pipeline.extract_text", side_effect=AssertionError),
+        patch("paper_worker.pipeline.fetch_repo_context", side_effect=AssertionError),
+    ):
+        result = run_pipeline("1706.03762", import_config)
+        report = result.report()
+        assert report["status"] == "partial" and report["error_code"] == "pdf_unavailable"
+        assert report["note_path"] is None and report["analysis_path"] is None
+        assert report["zotero_uri"].endswith("/PARENT01")
+        assert not list(import_config.obsidian_vault_dir.iterdir())
+        assert (result.workspace / "metadata.json").is_file()
+        saved = json.loads((result.workspace / "zotero.json").read_bytes())
+        assert saved["key"] == "PARENT01" and saved["attachment_key"] is None
+        assert library.parent["data"]["collections"] == ["COLL1234"]
+        assert library.parent["data"]["url"] == "https://arxiv.org/abs/1706.03762v1"
+        retry = sync_zotero("1706.03762v1", import_config)
+        assert retry.key == result.zotero_key and retry.attachment_key is None
+        assert library.writes == [("POST", "/items")] and not library.children
+        library.download = httpx.Response(200, content=library.content)
+        complete = sync_zotero("1706.03762v1", import_config)
+        assert complete.key == retry.key and complete.attachment_key == "CHILD001"
+        assert len(library.children) == 1
+
+
+def test_fallback_respects_opt_out_and_propagates_registration_errors(library, import_config):
+    with pytest.raises(httpx.HTTPStatusError) as failure:
+        run_pipeline("1706.03762", import_config, zotero=False)
+    assert failure.value.response.status_code == 503
+    import_config.zotero.collection_key = "MISSING0"
+    with pytest.raises(httpx.HTTPStatusError) as failure:
+        run_pipeline("1706.03762", import_config)
+    assert failure.value.response.status_code == 404
+    assert not library.writes
+
+
+def test_bibliography_only_cli(tmp_path, library, import_config):
+    path = tmp_path / "config.yaml"
+    save_config(import_config, path)
+    args = ["1706.03762", "--config", str(path)]
+    runner = CliRunner()
+    for cmd in ("run", "sync-zotero"):
+        result = runner.invoke(app, [cmd, *args])
+        assert result.exit_code == 0 and BIBLIOGRAPHY_ONLY in result.output
+    result = runner.invoke(app, ["ensure", *args, "--json"])
+    assert result.exit_code == 1
+    report = json.loads(result.stdout)
+    assert report["status"] == "partial" and report["zotero_key"] == "PARENT01"
+    assert report["error_code"] == "pdf_unavailable"
+    assert library.writes == [("POST", "/items")]

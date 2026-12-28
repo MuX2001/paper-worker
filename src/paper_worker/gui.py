@@ -17,7 +17,7 @@ from .pipeline import run_pipeline
 from .quota import read_weekly_quota
 from .supabase_queue import poll_queue
 from .zotero_api import list_collections
-from .zotero_sync import sync_zotero
+from .zotero_sync import BIBLIOGRAPHY_ONLY, sync_zotero
 
 BG = ("#F5F6F8", "#191B1F")
 PANEL = ("#FFFFFF", "#24272D")
@@ -543,8 +543,12 @@ class PaperWorkerApp:
 
             try:
                 if sync_only:
-                    sync_zotero(value, config, log=logger)
-                    done = "Zotero 书目与 PDF 已同步"
+                    registration = sync_zotero(value, config, log=logger)
+                    done = (
+                        "Zotero 书目与 PDF 已同步"
+                        if registration.attachment_key
+                        else BIBLIOGRAPHY_ONLY
+                    )
                 elif polling:
                     result = poll_queue(config, log=logger, **options)
                     done = f"队列完成 {result.done} 篇，失败 {result.failed} 篇"
@@ -554,6 +558,8 @@ class PaperWorkerApp:
                     if state == "needs_review":
                         logger(result.match.detail)
                         done = "请核对已有笔记，详情见日志"
+                    elif state == "partial":
+                        done = BIBLIOGRAPHY_ONLY
                     elif state == "reused":
                         done = "已复用笔记" + ("，Zotero 已同步" if options["zotero"] else "")
                     else:

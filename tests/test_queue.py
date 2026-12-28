@@ -80,6 +80,19 @@ def test_queue_claim_race():
     assert result.skipped == 1
 
 
+def test_queue_bibliography_alone_does_not_complete_analysis():
+    from paper_worker.obsidian import NoteMatch
+    from paper_worker.pipeline import PipelineResult
+    from paper_worker.zotero_sync import BIBLIOGRAPHY_ONLY
+
+    queue = FakeQueue([{"id": "1", "status": "pending", "arxiv_input": "1706.03762"}])
+    config = Config(supabase=SupabaseConfig(url="https://example.supabase.co", key="secret"))
+    partial = PipelineResult("1706.03762v1", "partial", NoteMatch())
+    result = poll_queue(config, client=queue, runner=lambda *args, **kwargs: partial)
+    assert (result.done, result.failed) == (0, 1)
+    assert queue.rows[0]["error_msg"] == BIBLIOGRAPHY_ONLY
+
+
 def test_supabase_sdk_wire_contract(analysis):
     supabase = pytest.importorskip("supabase")
     import json

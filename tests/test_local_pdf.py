@@ -183,6 +183,10 @@ def test_interactive_reuse_syncs_zotero_without_another_codex_call(
     ):
         assert pipeline.run_pipeline(paper.arxiv_id, cfg).state == "reused"
         sync.assert_not_called()
-        assert pipeline.run_pipeline(paper.arxiv_id, cfg, sync_reused=True).zotero_key == "ITEM"
+        result = pipeline.run_pipeline(paper.arxiv_id, cfg, sync_reused=True)
+        assert result.zotero_key == "ITEM" and result.state == "partial"
+        assert result.note_path == note
         sync.assert_called_once()
+        registration.attachment_key = "CHILD001"
+        assert pipeline.run_pipeline(paper.arxiv_id, cfg, sync_reused=True).state == "reused"
         assert note.read_bytes() == original

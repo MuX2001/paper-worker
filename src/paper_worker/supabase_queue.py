@@ -75,6 +75,9 @@ def poll_queue(
             result = runner(value, config, obsidian=obsidian, zotero=zotero, log=log)
             if getattr(result, "state", None) == "needs_review":
                 raise ValueError(result.match.detail)
+            if getattr(result, "state", None) == "partial":
+                # A bibliography alone cannot satisfy a queued analysis request.
+                raise ValueError(result.report()["detail"])
             index = result.analysis
             update = {
                 "status": "done",

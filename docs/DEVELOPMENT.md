@@ -74,10 +74,15 @@ else:
 | --- | --- | --- |
 | `available` / `missing` / `invalid` | 查询命中有效分析、未命中、已有草稿尚不可复用 | 0 |
 | `reused` / `generated` | 复用同版本笔记或完成新分析 | 0 |
+| `partial` | `ensure` 未能下载 arXiv PDF，已同步 Zotero 书目，未生成分析 | 1 |
 | `needs_review` | 歧义、来源版本冲突或受保护的更新 | 2 |
 | `failed` | 执行失败或一次修复后仍无合格草稿 | 1 |
 
-`arxiv_id` 标识请求的论文（成功解析时含已知版本），`note_version` 表明笔记实际分析的来源版本。`note_path`、`analysis_path` 和 `run_id` 是可空引用。复用已有笔记时读取 `note_path`；`generated` 同时返回本地正文路径。`analysis_status` 保留原始状态，`reviewed` 为 true、false 或 null。`error_code` 供程序分支，`detail` 用于展示原因。当前错误码包括 `review_required`、`identity_conflict`、`draft_invalid` 和 `execution_failed`。
+`arxiv_id` 标识请求的论文（成功解析时含已知版本），`note_version` 表明笔记实际分析的来源版本。`note_path`、`analysis_path` 和 `run_id` 是可空引用。复用已有笔记时读取 `note_path`；`generated` 同时返回本地正文路径。`analysis_status` 保留原始状态，`reviewed` 为 true、false 或 null。`error_code` 供程序分支，`detail` 用于展示原因。当前错误码包括 `pdf_unavailable`、`review_required`、`identity_conflict`、`draft_invalid` 和 `execution_failed`。
+
+启用 Zotero 后，如果已取得 arXiv 元数据，但下载 PDF 时发生网络错误、HTTP 错误或返回非 PDF 内容，程序会只同步书目和分类。登记成功后，`run` 和 `sync-zotero` 输出提示并以 0 退出。`ensure --json` 返回 `partial`、`error_code: pdf_unavailable`、`zotero_key` 和 `zotero_uri`。由于没有生成分析，队列任务记为 `failed`，原因中注明已同步书目。重试时程序会复用已有书目。
+
+此回退不适用于本地 PDF、`--no-zotero`、文本提取失败或 Zotero 写入失败。`fetch` 仍只写本地缓存。
 
 ## 人工入口与服务配置
 

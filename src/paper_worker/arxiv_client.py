@@ -15,6 +15,10 @@ class PaperNotFound(ValueError):
     pass
 
 
+class NotPDF(ValueError):
+    """The arXiv PDF endpoint returned a different kind of response."""
+
+
 def normalize_arxiv_id(value: str) -> str:
     value = value.strip()
     if value.startswith(("https://", "http://")):
@@ -72,7 +76,7 @@ def download_pdf(metadata: PaperMetadata, workspace: Path, client: httpx.Client)
     response = client.get(metadata.pdf_url)
     response.raise_for_status()
     if not response.content.startswith(b"%PDF-"):
-        raise ValueError("arXiv download is not a PDF")
+        raise NotPDF("arXiv download is not a PDF")
     pdf_path.write_bytes(response.content)
     return pdf_path
 

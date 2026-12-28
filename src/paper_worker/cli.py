@@ -80,6 +80,9 @@ def _agent_command(value, config_path, json_output, *, ensure, zotero=True, coll
         report = result.report()
         if result.state == "needs_review":
             exit_code = 2
+        elif result.state == "partial":
+            # The bibliography is available, but ensure did not produce an analysis.
+            exit_code = 1
     except Exception as exc:
         conflict = isinstance(exc, NoteConflict)
         code = (

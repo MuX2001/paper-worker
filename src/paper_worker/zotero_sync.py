@@ -7,12 +7,25 @@ from pathlib import Path
 
 import httpx
 
-from .arxiv_client import base_id, download_pdf, fetch_metadata, normalize_arxiv_id
+from .arxiv_client import NotPDF, base_id, download_pdf, fetch_metadata, normalize_arxiv_id
 from .config import Config, ZoteroConfig, check_local_path
 from .local_pdf import LocalPDF, enrich_journal, read_local_pdf
 from .schemas import PaperMetadata
 from .vault import vault_root
 from .zotero_api import connect, require_collection
+
+BIBLIOGRAPHY_ONLY = "PDF 下载失败，仅同步了 Zotero 书目"
+
+
+def download_for_zotero(
+    paper: PaperMetadata, workspace: Path, client: httpx.Client, log
+) -> Path | None:
+    """Only a failed remote download permits registering without the source file."""
+    try:
+        return download_pdf(paper, workspace, client)
+    except (httpx.HTTPError, NotPDF) as exc:
+        log(f"arXiv PDF 下载失败，尝试仅登记书目：{exc}")
+        return None
 
 
 @dataclass
@@ -250,7 +263,9 @@ def sync_zotero(value: str | LocalPDF, config: Config, *, log=print) -> ZoteroRe
             arxiv_id = normalize_arxiv_id(value)
             log(f"获取 arXiv {arxiv_id} 的书目与 PDF")
             paper = fetch_metadata(arxiv_id, client)
-            pdf = download_pdf(paper, Path(folder), client)
+            pdf = download_for_zotero(paper, Path(folder), client, log)
         result = register_paper(paper, config.zotero, pdf=pdf, log=log)
+    if pdf is None:
+        log(BIBLIOGRAPHY_ONLY)
     log(f"Zotero: {result.uri}")
     return result
